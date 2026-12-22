@@ -117,7 +117,7 @@ backend/scripts/           setup_engine.py
 tests/                     pytest suite + sample-file generators
 ```
 
-### Data flow (Phases 1–4)
+### Data flow (Phases 1–5)
 
 ```
 Upload ──► validate (extension, declared MIME, magic bytes, ZIP inspection, size)
@@ -214,7 +214,7 @@ Document IDs are deterministic (`source file + extractor + sequence`), so re-run
 
 ---
 
-## API (Phases 1–4)
+## API (Phases 1–5)
 
 | Method | Path | Description |
 |---|---|---|
@@ -248,7 +248,19 @@ Document IDs are deterministic (`source file + extractor + sequence`), so re-run
 | `PATCH` / `DELETE` | `/api/synthetic/pairs/{id}` | Approve / reject / restore (`status`) or edit question, answer, reasoning |
 | `POST` | `/api/projects/{id}/synthetic/review` | Bulk: `{action: approve/reject/reset, status, min_rating, max_rating, ids}` |
 
-Dataset builds take `synthetic: none/include/only` to add approved pairs (instruction-tuning formats). DPO and evaluation datasets arrive with Phase 5.
+Dataset builds take `synthetic: none/include/only` to add approved pairs.
+
+**Preference (DPO) and evaluation datasets (Phase 5)** use the same `POST /api/projects/{id}/datasets`:
+
+| `format` | Rows | Trainer |
+|---|---|---|
+| `dpo_standard` | `{prompt, chosen, rejected}` strings | TRL `DPOTrainer` / Unsloth (`target: hf`) |
+| `dpo_conversational` | `prompt`, `chosen`, `rejected` as `{role, content}` message lists | TRL `DPOTrainer` / Unsloth (`target: hf`) |
+| `eval_qa` | `{id, input, expected_output}`, one `test` split | any evaluation harness (`target: hf`) |
+
+- **Preferences are never generated.** They come from imported records that already hold one (prompt/chosen/rejected fields, Anthropic HH transcripts, or chosen/rejected conversations with a shared beginning), or from synthetic pairs a reviewer corrected: the edit is `chosen`, the model's original answer `rejected`. MLX LM and managed APIs get no DPO export (mlx-lm has no DPO trainer).
+- `fields.chosen` / `fields.rejected` (with `fields.instruction` for the prompt) override field detection.
+- **Hold-out:** documents and synthetic pairs used in an evaluation set are left out of later training builds of the project (`exclude_held_out`, default on; skipped rows are counted as `held_out`). Deleting the evaluation set releases them. Datasets built earlier are not changed.
 
 ---
 
@@ -317,7 +329,7 @@ Updated for the framework-orchestration architecture (see [docs/ARCHITECTURE.md]
 | 2 | **IBM Data Prep Kit** (exact + fuzzy dedup, doc quality, repetition, language ID, rule filter) + custom normalization/cleaning with before/after view | ✅ Done (PII redaction deferred, see ARCHITECTURE.md) |
 | 3 | **Hugging Face Datasets**: CPT and SFT (Alpaca, messages, prompt/completion) formatting, validation, splits, JSONL/Parquet export, with presets for MLX LM (Mac), Unsloth/TRL (NVIDIA) and managed fine-tuning APIs | ✅ Done |
 | 4 | **Meta Synthetic Data Kit**: optional QA/instruction generation with a human review queue | ✅ Done |
-| 5 | DPO (real preference sources only) and evaluation datasets | Next |
-| 6 | **DataTrove** as an optional large-scale engine | |
+| 5 | DPO (real preference sources only) and evaluation datasets, held out of training builds | ✅ Done |
+| 6 | **DataTrove** as an optional large-scale engine | Next |
 | 7 | Training hand-off: **MLX LM** configs for Apple Silicon Macs and **Unsloth** configs for NVIDIA GPUs (local or cloud); fuse/convert steps to run the result in Ollama / LM Studio | |
 | 8 | Quality dashboard, processing report download, hardening, docs | |

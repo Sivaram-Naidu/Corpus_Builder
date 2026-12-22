@@ -42,7 +42,7 @@ export function Layout() {
           ))}
         </nav>
         <div className="border-t border-slate-100 px-5 py-4 text-[11px] leading-relaxed text-slate-400">
-          Phase 4 · Docling · IBM DPK · HF Datasets · Synthetic Data Kit
+          Phase 5 · Docling · IBM DPK · HF Datasets · Synthetic Data Kit · DPO &amp; eval sets
         </div>
       </aside>
 

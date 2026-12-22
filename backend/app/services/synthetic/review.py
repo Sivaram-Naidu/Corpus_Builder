@@ -65,6 +65,12 @@ def summary(db: Session, project_id: str) -> SyntheticSummary:
 
 def update_pair(db: Session, pair: SyntheticPair, change: PairUpdate) -> SyntheticPair:
     data = change.model_dump(exclude_unset=True)
+    # Keep the model's own answer the first time a reviewer changes it.
+    changes_text = (("answer" in data and data["answer"] != pair.answer)
+                    or ("reasoning" in data and (data["reasoning"] or None) != pair.reasoning))
+    if changes_text and pair.original_answer is None:
+        pair.original_answer = pair.answer
+        pair.original_reasoning = pair.reasoning
     for field in ("question", "answer", "reasoning"):
         if field in data and data[field] != getattr(pair, field):
             value = data[field]

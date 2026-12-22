@@ -323,13 +323,17 @@ export interface FrameworkStatus {
 
 // --- Phase 3: datasets -------------------------------------------------------
 
-export type DatasetFormat = 'cpt_text' | 'sft_messages' | 'sft_prompt_completion' | 'sft_alpaca'
+export type DatasetFormat =
+  | 'cpt_text' | 'sft_messages' | 'sft_prompt_completion' | 'sft_alpaca'
+  | 'dpo_standard' | 'dpo_conversational' | 'eval_qa'
 export type ExportTarget = 'mlx' | 'hf' | 'openai'
 
 export interface FieldMapping {
   instruction: string | null
   input: string | null
   output: string | null
+  chosen: string | null
+  rejected: string | null
 }
 
 export interface DatasetRequest {
@@ -346,6 +350,7 @@ export interface DatasetRequest {
   test_fraction: number
   seed: number
   dedupe_rows: boolean
+  exclude_held_out: boolean
 }
 
 export interface DatasetOptions {
@@ -385,6 +390,9 @@ export interface DatasetSummary {
   files: string[]
   created_at: string
   download_url: string
+  held_out_documents: number
+  held_out_pairs: number
+  held_out_skipped: number
 }
 
 export interface DatasetDetail extends DatasetSummary {
@@ -470,6 +478,8 @@ export interface SyntheticPair {
   question: string
   answer: string
   reasoning: string | null
+  original_answer: string | null
+  original_reasoning: string | null
   rating: number | null
   status: PairStatus
   review_note: string | null

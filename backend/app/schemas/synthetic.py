@@ -42,6 +42,8 @@ class SyntheticPairOut(BaseModel):
     question: str
     answer: str
     reasoning: str | None
+    original_answer: str | None = None
+    original_reasoning: str | None = None
     rating: float | None
     status: PairStatus
     review_note: str | None

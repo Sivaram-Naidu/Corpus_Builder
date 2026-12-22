@@ -33,6 +33,9 @@ def dataset_out(ds: DatasetExport) -> DatasetOut:
         skipped_labels={k: SKIP_LABELS.get(k, k) for k in report.get("skipped", {})},
         detected_fields=report.get("detected_fields", {}), files=report.get("files", []),
         created_at=ds.created_at, download_url=f"/api/datasets/{ds.id}/download",
+        held_out_documents=len((report.get("held_out") or {}).get("document_ids", [])),
+        held_out_pairs=len((report.get("held_out") or {}).get("pair_ids", [])),
+        held_out_skipped=report.get("held_out_skipped", 0),
     )
 
 

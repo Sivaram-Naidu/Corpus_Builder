@@ -28,6 +28,10 @@ class DatasetOut(BaseModel):
     files: list[str]
     created_at: datetime
     download_url: str
+    # Evaluation sets: what they hold out of training builds. Training builds: how much was left out.
+    held_out_documents: int = 0
+    held_out_pairs: int = 0
+    held_out_skipped: int = 0
 
 
 class DatasetDetail(DatasetOut):

@@ -45,6 +45,10 @@ class SyntheticPair(Base):
     question: Mapped[str] = mapped_column(Text)
     answer: Mapped[str] = mapped_column(Text)
     reasoning: Mapped[str | None] = mapped_column(Text)
+    # The model's text before a reviewer's first edit (Phase 5): with the edit it
+    # forms a real preference pair (edited = chosen, original = rejected).
+    original_answer: Mapped[str | None] = mapped_column(Text)
+    original_reasoning: Mapped[str | None] = mapped_column(Text)
     rating: Mapped[float | None] = mapped_column(Float)
     status: Mapped[str] = mapped_column(String(16), default="pending")  # pending | approved | rejected
     review_note: Mapped[str | None] = mapped_column(String(300))  # e.g. "Judge rated 4 (< 7)"

@@ -24,9 +24,9 @@ from app.core.config import get_settings
 from app.core.enums import JobStatus, StageStatus
 from app.core.exceptions import CorpusForgeError, ValidationFailed
 from app.models import DatasetExport, Document, DocumentCuration, Job, Project, SourceFile, SyntheticPair
-from app.schemas.dataset import FORMAT_LABELS, DatasetRequest
+from app.schemas.dataset import DPO_FORMATS, EVAL_FORMATS, FORMAT_LABELS, DatasetRequest
 from app.services.curation.runner import _RecordReader
-from app.services.datasets.building import split_rows, validate_and_export, zip_folder
+from app.services.datasets.building import Splits, split_rows, validate_and_export, zip_folder
 from app.services.datasets.formatting import SKIP_LABELS, FormatResult, format_document, format_synthetic_pair
 from app.services.pipeline.runner import commit_new_job, ensure_no_active_job, serialized_job_creation
 from app.services.pipeline.tracker import JobTracker, build_stages
@@ -52,9 +52,24 @@ def _applied_curation_job(db: Session, project_id: str) -> str | None:
     return db.scalar(select(DocumentCuration.job_id).where(DocumentCuration.project_id == project_id).limit(1))
 
 
-def _approved_pairs(db: Session, project_id: str) -> int:
-    return db.scalar(select(func.count()).select_from(SyntheticPair).where(
-        SyntheticPair.project_id == project_id, SyntheticPair.status == "approved")) or 0
+def _approved_pairs(db: Session, project_id: str, preference_only: bool = False) -> int:
+    stmt = select(func.count()).select_from(SyntheticPair).where(
+        SyntheticPair.project_id == project_id, SyntheticPair.status == "approved")
+    if preference_only:
+        stmt = stmt.where(SyntheticPair.original_answer.is_not(None))
+    return db.scalar(stmt) or 0
+
+
+def held_out(db: Session, project_id: str) -> tuple[set[str], set[str]]:
+    """Documents and synthetic pairs used by this project's evaluation sets."""
+    docs: set[str] = set()
+    pairs: set[str] = set()
+    for report in db.scalars(select(DatasetExport.report).where(
+            DatasetExport.project_id == project_id, DatasetExport.format.in_(EVAL_FORMATS))):
+        held = (report or {}).get("held_out", {})
+        docs.update(held.get("document_ids", []))
+        pairs.update(held.get("pair_ids", []))
+    return docs, pairs
 
 
 def _source_label(request: DatasetRequest) -> str:
@@ -70,10 +85,15 @@ def _source_label(request: DatasetRequest) -> str:
 @serialized_job_creation
 def create_dataset_job(db: Session, project: Project, request: DatasetRequest) -> Job:
     ensure_no_active_job(db, project.id)
-    pairs = _approved_pairs(db, project.id) if request.synthetic != "none" else 0
+    preference = request.format in DPO_FORMATS
+    pairs = _approved_pairs(db, project.id, preference) if request.synthetic != "none" else 0
     if request.synthetic != "none" and not pairs:
-        raise ValidationFailed("No approved synthetic pairs yet. Generate pairs and approve some in the review "
-                               "queue, or leave synthetic pairs out.")
+        raise ValidationFailed(
+            "No approved synthetic pairs with a correction yet. A preference pair needs a real preference: edit a "
+            "model answer in the review queue (your edit becomes 'chosen', the original 'rejected') and approve it."
+            if preference else
+            "No approved synthetic pairs yet. Generate pairs and approve some in the review queue, or leave "
+            "synthetic pairs out.")
     if request.synthetic == "only":
         count = 0
     elif request.source == "curated":
@@ -177,7 +197,14 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
     rows = _source_rows(db, job.project_id, request.source) if request.synthetic != "only" else []
     if not rows and request.synthetic == "none":
         raise ValidationFailed("There are no documents to build from (they may have been re-extracted or re-curated).")
+    is_eval = request.format in EVAL_FORMATS
+    held_docs, held_pairs = held_out(db, job.project_id) if request.exclude_held_out and not is_eval else (set(), set())
     result = FormatResult()
+    if held_docs:
+        kept_rows = [r for r in rows if r[0] not in held_docs]
+        for _ in range(len(rows) - len(kept_rows)):
+            result.skip("held_out")
+        rows = kept_rows
     with ExitStack() as stack:
         reader = _RecordReader(storage, stack)
         for index, (doc_id, filename, key, offset, length) in enumerate(rows):
@@ -192,8 +219,12 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
         for pair in db.scalars(select(SyntheticPair).where(
                 SyntheticPair.project_id == job.project_id, SyntheticPair.status == "approved")
                 .order_by(SyntheticPair.created_at, SyntheticPair.id)):
+            if pair.id in held_pairs or (pair.document_id and pair.document_id in held_docs):
+                result.skip("held_out")
+                continue
             format_synthetic_pair(pair.id, pair.document_id, pair.source_file or "synthetic", pair.kind,
-                                  pair.question, pair.answer, pair.reasoning, request, result)
+                                  pair.question, pair.answer, pair.reasoning, request, result,
+                                  original_answer=pair.original_answer, original_reasoning=pair.original_reasoning)
         synthetic_rows = len(result.rows) - before
 
     if request.dedupe_rows:
@@ -213,8 +244,13 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
             f"No training rows could be made from {len(rows)} document(s)"
             + (" and the approved synthetic pairs" if request.synthetic != "none" else "")
             + f": {_skip_summary(result.skipped)}."
-            + (" For instruction tuning, upload CSV/XLSX or JSON/JSONL with prompt and response columns "
-               "(or set the field names)." if request.format != "cpt_text" else "")
+            + {"dpo": " For preference data, upload CSV/XLSX or JSON/JSONL with prompt, chosen and rejected "
+                      "fields (or set the field names), or correct and approve synthetic pairs.",
+               "eval": " For an evaluation set, upload question/answer data or approve synthetic pairs.",
+               "sft": " For instruction tuning, upload CSV/XLSX or JSON/JSONL with prompt and response columns "
+                      "(or set the field names).",
+               "cpt": ""}["dpo" if request.format in DPO_FORMATS else "eval" if is_eval
+                          else "cpt" if request.format == "cpt_text" else "sft"]
         )
     transform_stats = {
         "documents": len(rows),
@@ -235,7 +271,10 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
     # --- Validation (typed schema, splits, statistics) ------------------------
     tracker.start_stage("dataset_validation", "Splitting and validating")
     tracker.progress(0.7)
-    splits = split_rows(result.rows, request)
+    if is_eval:  # an evaluation set is one held-out split
+        splits = Splits({"train": [], "validation": [], "test": list(result.rows)}, "document")
+    else:
+        splits = split_rows(result.rows, request)
     dataset_id = new_id()
     folder = work / "export"
     context = {
@@ -249,6 +288,11 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
         "skipped": result.skipped,
         "detected_fields": result.detected_fields,
     }
+    if is_eval:
+        context["held_out"] = {
+            "document_ids": sorted({r.document_id for r in result.rows if not r.document_id.startswith("synthetic:")}),
+            "pair_ids": sorted({r.synthetic_pair_id for r in result.rows if r.synthetic_pair_id}),
+        }
     output = validate_and_export(splits, request, folder, context)
     split_summary = {name: s["rows"] for name, s in output.stats.items()}
     tracker.finish_stage(
@@ -284,7 +328,9 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
                     "detected_fields": result.detected_fields, "split_level": splits.level,
                     "files": [rel.as_posix() for rel in output.files], "zip_name": f"{slug}.zip",
                     "curation_job_id": job.config.get("curation_job_id"),
-                    "synthetic": request.synthetic, "synthetic_rows": synthetic_rows},
+                    "synthetic": request.synthetic, "synthetic_rows": synthetic_rows,
+                    "held_out": context.get("held_out"),
+                    "held_out_skipped": result.skipped.get("held_out", 0)},
             samples=output.samples, storage_prefix=prefix,
         ))
         db.commit()

@@ -16,9 +16,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.schemas.curation import CleaningOptions
-from app.schemas.dataset import DatasetRequest
+from app.schemas.dataset import DPO_FORMATS, EVAL_FORMATS, DatasetRequest
 from app.services.cleaning import clean_text
-from app.utils.sft_fields import CHAT_FIELDS, INPUT_FIELDS, PROMPT_FIELDS, RESPONSE_FIELDS, find_field
+from app.utils.sft_fields import (
+    CHAT_FIELDS, CHOSEN_FIELDS, INPUT_FIELDS, PROMPT_FIELDS, REJECTED_FIELDS, RESPONSE_FIELDS, find_field,
+)
 from app.utils.text import split_long_text
 
 # SFT fields come straight from the uploaded record: repair encoding and
@@ -35,6 +37,11 @@ SKIP_LABELS: dict[str, str] = {
     "bad_messages": "Chat messages are malformed (roles must alternate user/assistant and end with assistant)",
     "too_short": "Shorter than the minimum length",
     "duplicate_row": "Exact copy of an earlier row",
+    "no_preference_fields": "No chosen and rejected fields found",
+    "no_prompt": "Chosen and rejected share no prompt (and no prompt field was found)",
+    "same_answers": "Chosen and rejected are identical",
+    "not_edited": "Approved pair was never edited, so it has no rejected answer",
+    "held_out": "Held out for one of this project's evaluation sets",
 }
 
 
@@ -148,6 +155,9 @@ def format_document(
     if not isinstance(record, dict):
         result.skip("no_record")
         return
+    if request.format in DPO_FORMATS:
+        _preference_document(document_id, source_file, record, request, result)
+        return
 
     chat = _chat_from_record(record)
     if chat == "bad":
@@ -157,9 +167,14 @@ def format_document(
         if not valid_chat(chat):
             result.skip("bad_messages")
             return
+        result.detected_fields["messages"] = result.detected_fields.get("messages", 0) + 1
+        if request.format in EVAL_FORMATS:
+            turns = [m for m in chat if m["role"] != "system"]
+            result.rows.append(Row(_eval_row(document_id, _render_turns(turns[:-1]), turns[-1]["content"]),
+                                   document_id, source_file))
+            return
         if request.system_prompt and chat[0]["role"] != "system":
             chat = [{"role": "system", "content": request.system_prompt}, *chat]
-        result.detected_fields["messages"] = result.detected_fields.get("messages", 0) + 1
         result.rows.append(Row(_chat_to_format(chat, request), document_id, source_file))
         return
 
@@ -175,22 +190,63 @@ def format_document(
         result.skip("too_short")
         return
     result.detected_fields[label] = result.detected_fields.get(label, 0) + 1
+    if request.format in EVAL_FORMATS:
+        prompt = f"{instruction}\n\n{extra}" if extra else instruction
+        result.rows.append(Row(_eval_row(document_id, prompt, output), document_id, source_file))
+        return
     result.rows.append(Row(_pair_to_format(instruction, extra, output, request), document_id, source_file))
 
 
 SYNTHETIC_LABEL = "synthetic pairs (approved)"
 
 
+def _with_reasoning(kind: str, reasoning: str | None, answer: str) -> str:
+    if kind == "cot" and reasoning and reasoning.strip():
+        return f"{reasoning.strip()}\n\nAnswer: {answer}"
+    return answer
+
+
 def format_synthetic_pair(
     pair_id: str, document_id: str | None, source_file: str, kind: str, question: str, answer: str,
     reasoning: str | None, request: DatasetRequest, result: FormatResult,
+    original_answer: str | None = None, original_reasoning: str | None = None,
 ) -> None:
-    """An approved synthetic pair as a training row. Chain-of-thought pairs put the
+    """An approved synthetic pair as a row. Chain-of-thought pairs put the
     reasoning before the final answer in the response. Rows keep their source
-    document as split group, so they land in the same split as its own rows."""
+    document as split group, so they land in the same split as its own rows.
+
+    Preference rows come only from pairs a person corrected: the edited answer is
+    `chosen` and the model's original is `rejected` (a real human preference).
+    Evaluation rows use the final answer as the expected output."""
     question, answer = question.strip(), answer.strip()
-    if kind == "cot" and reasoning and reasoning.strip():
-        answer = f"{reasoning.strip()}\n\nAnswer: {answer}"
+    group = document_id or f"synthetic:{pair_id}"
+    if request.format in EVAL_FORMATS:
+        if not question or not answer:
+            result.skip("empty_field")
+            return
+        result.detected_fields[SYNTHETIC_LABEL] = result.detected_fields.get(SYNTHETIC_LABEL, 0) + 1
+        result.rows.append(Row(_eval_row(f"synthetic:{pair_id}", question, answer), group, source_file,
+                               synthetic_pair_id=pair_id))
+        return
+    if request.format in DPO_FORMATS:
+        if original_answer is None:
+            result.skip("not_edited")
+            return
+        chosen = _with_reasoning(kind, reasoning, answer)
+        rejected = _with_reasoning(kind, original_reasoning if original_reasoning is not None else reasoning,
+                                   original_answer.strip())
+        if not question or not chosen or not rejected:
+            result.skip("empty_field")
+            return
+        if chosen == rejected:
+            result.skip("same_answers")
+            return
+        label = "synthetic pairs (your edit vs. model's original)"
+        result.detected_fields[label] = result.detected_fields.get(label, 0) + 1
+        result.rows.append(Row(_preference_to_format([{"role": "user", "content": question}], chosen, rejected,
+                                                     request), group, source_file, synthetic_pair_id=pair_id))
+        return
+    answer = _with_reasoning(kind, reasoning, answer)
     if not question or not answer:
         result.skip("empty_field")
         return
@@ -198,8 +254,8 @@ def format_synthetic_pair(
         result.skip("too_short")
         return
     result.detected_fields[SYNTHETIC_LABEL] = result.detected_fields.get(SYNTHETIC_LABEL, 0) + 1
-    result.rows.append(Row(_pair_to_format(question, "", answer, request), document_id or f"synthetic:{pair_id}",
-                           source_file, synthetic_pair_id=pair_id))
+    result.rows.append(Row(_pair_to_format(question, "", answer, request), group, source_file,
+                           synthetic_pair_id=pair_id))
 
 
 def _pair_to_format(instruction: str, extra: str, output: str, request: DatasetRequest) -> dict[str, Any]:
@@ -226,3 +282,119 @@ def _chat_to_format(chat: list[dict[str, str]], request: DatasetRequest) -> dict
         # Alpaca has no system role; its `input` is extra context, not a system prompt.
         return {"instruction": prompt, "input": "", "output": turns[-1]["content"]}
     return {"prompt": prompt, "completion": turns[-1]["content"]}
+
+
+# --------------------------------------------------------------------------- #
+# Evaluation and preference rows (Phase 5)
+# --------------------------------------------------------------------------- #
+
+def _render_turns(turns: list[dict[str, str]]) -> str:
+    """A conversation as one prompt string (a single user turn stays as-is)."""
+    if len(turns) == 1:
+        return turns[0]["content"]
+    return "\n\n".join(f"{m['role'].capitalize()}: {m['content']}" for m in turns)
+
+
+def _eval_row(row_id: str, prompt: str, expected: str) -> dict[str, Any]:
+    return {"id": row_id, "input": prompt, "expected_output": expected}
+
+
+def _preference_to_format(
+    prompt: list[dict[str, str]], chosen: str, rejected: str, request: DatasetRequest,
+) -> dict[str, Any]:
+    """TRL preference row with an explicit prompt (the form TRL recommends)."""
+    if request.format == "dpo_conversational":
+        if request.system_prompt and prompt[0]["role"] != "system":
+            prompt = [{"role": "system", "content": request.system_prompt}, *prompt]
+        return {"prompt": prompt, "chosen": [{"role": "assistant", "content": chosen}],
+                "rejected": [{"role": "assistant", "content": rejected}]}
+    turns = [m for m in prompt if m["role"] != "system"]
+    return {"prompt": _render_turns(turns), "chosen": chosen, "rejected": rejected}
+
+
+def _as_messages(value: Any) -> list[dict[str, str]] | None:
+    """A list of {role, content} (or ShareGPT {from, value}) messages, else None."""
+    if not isinstance(value, list) or not value:
+        return None
+    out = []
+    for item in value:
+        if not isinstance(item, dict):
+            return None
+        role = item.get("role", item.get("from"))
+        content = item.get("content", item.get("value"))
+        role = _SHAREGPT_ROLES.get(str(role).strip().lower()) if role is not None else None
+        if role is None or not isinstance(content, str):
+            return None
+        out.append({"role": role, "content": _clean_field(content)})
+    return out
+
+
+_HH_MARKER = "Assistant:"
+
+
+def _preference_document(
+    document_id: str, source_file: str, record: dict[str, Any], request: DatasetRequest, result: FormatResult,
+) -> None:
+    """One preference row from a record that already holds a real preference:
+    an explicit prompt with chosen/rejected (text or messages), or chosen/rejected
+    full conversations with a shared prefix (implicit prompt, Anthropic HH style)."""
+    names = list(record.keys())
+    mapping = request.fields
+    chosen_key = mapping.chosen or find_field(names, CHOSEN_FIELDS)
+    rejected_key = mapping.rejected or find_field(names, REJECTED_FIELDS)
+    if chosen_key not in record or rejected_key not in record:
+        result.skip("no_preference_fields")
+        return
+    prompt_key = mapping.instruction or find_field(names, PROMPT_FIELDS) or find_field(names, INPUT_FIELDS)
+    raw_prompt = record.get(prompt_key) if prompt_key in record else None
+    chosen_raw, rejected_raw = record[chosen_key], record[rejected_key]
+
+    prompt: list[dict[str, str]] | None
+    chosen_msgs, rejected_msgs = _as_messages(chosen_raw), _as_messages(rejected_raw)
+    if chosen_msgs is not None and rejected_msgs is not None:
+        if raw_prompt is not None:
+            prompt = _as_messages(raw_prompt) or [{"role": "user", "content": _clean_field(raw_prompt)}]
+        else:  # implicit prompt: the shared beginning of both conversations
+            shared = 0
+            while (shared < min(len(chosen_msgs), len(rejected_msgs)) - 1
+                   and chosen_msgs[shared] == rejected_msgs[shared]):
+                shared += 1
+            prompt = chosen_msgs[:shared] or None
+            chosen_msgs, rejected_msgs = chosen_msgs[shared:], rejected_msgs[shared:]
+        tail_ok = all(m["role"] == "assistant" for m in chosen_msgs + rejected_msgs)
+        chosen = "\n\n".join(m["content"] for m in chosen_msgs) if tail_ok else ""
+        rejected = "\n\n".join(m["content"] for m in rejected_msgs) if tail_ok else ""
+        if not tail_ok:
+            result.skip("bad_messages")
+            return
+    elif isinstance(chosen_raw, str) and isinstance(rejected_raw, str):
+        chosen, rejected = _clean_field(chosen_raw), _clean_field(rejected_raw)
+        if raw_prompt is not None:
+            prompt = _as_messages(raw_prompt) or [{"role": "user", "content": _clean_field(raw_prompt)}]
+        else:  # "\n\nHuman: ... \n\nAssistant: ..." transcripts: cut after the last shared marker
+            common = 0
+            while common < min(len(chosen), len(rejected)) and chosen[common] == rejected[common]:
+                common += 1
+            cut = chosen.rfind(_HH_MARKER, 0, common)
+            if cut < 0:
+                result.skip("no_prompt")
+                return
+            cut += len(_HH_MARKER)
+            prompt = [{"role": "user", "content": chosen[:cut].strip()}]
+            chosen, rejected = chosen[cut:].strip(), rejected[cut:].strip()
+    else:
+        result.skip("bad_messages")
+        return
+
+    if not prompt or not any(m["content"].strip() for m in prompt):
+        result.skip("no_prompt")
+        return
+    if not chosen or not rejected:
+        result.skip("empty_field")
+        return
+    if chosen == rejected:
+        result.skip("same_answers")
+        return
+    label = f"{prompt_key or 'shared prompt'} → {chosen_key} / {rejected_key}"
+    result.detected_fields[label] = result.detected_fields.get(label, 0) + 1
+    result.rows.append(Row(_preference_to_format(prompt, chosen, rejected, request), document_id, source_file))

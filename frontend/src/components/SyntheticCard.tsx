@@ -363,6 +363,16 @@ function PairItem({ pair, onChanged, onError }: { pair: SyntheticPair; onChanged
             <p className="mt-1.5 whitespace-pre-wrap rounded bg-slate-50 px-2 py-1.5 text-xs text-slate-600">{pair.reasoning}</p>
           )}
           <p className="mt-1.5 whitespace-pre-wrap text-sm text-slate-700">{pair.answer}</p>
+          {pair.original_answer !== null && pair.original_answer !== pair.answer && (
+            <details className="mt-1.5 text-xs text-slate-500">
+              <summary className="cursor-pointer select-none">
+                Model's original answer (a preference pair: your edit is “chosen”, this is “rejected”)
+              </summary>
+              <p className="mt-1 whitespace-pre-wrap rounded bg-rose-50 px-2 py-1.5 text-slate-600 line-through decoration-rose-300">
+                {pair.original_answer}
+              </p>
+            </details>
+          )}
           {pair.review_note && <p className="mt-1.5 text-xs text-slate-500">{pair.review_note}</p>}
           <div className="mt-3 flex flex-wrap gap-2">
             {pair.status !== 'approved' && (

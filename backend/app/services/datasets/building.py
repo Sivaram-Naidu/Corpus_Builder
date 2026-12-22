@@ -21,7 +21,7 @@ from typing import Any
 import datasets
 from datasets import Dataset, Features, List, Value
 
-from app.schemas.dataset import FORMAT_LABELS, TARGET_LABELS, DatasetRequest
+from app.schemas.dataset import DPO_FORMATS, EVAL_FORMATS, FORMAT_LABELS, SFT_FORMATS, TARGET_LABELS, DatasetRequest
 from app.services.datasets.formatting import Row
 
 datasets.disable_progress_bars()
@@ -35,6 +35,9 @@ FEATURES: dict[str, Features] = {
     "sft_messages": Features({"messages": List(_MESSAGE)}),
     "sft_prompt_completion": Features({"prompt": Value("string"), "completion": Value("string")}),
     "sft_alpaca": Features({"instruction": Value("string"), "input": Value("string"), "output": Value("string")}),
+    "dpo_standard": Features({"prompt": Value("string"), "chosen": Value("string"), "rejected": Value("string")}),
+    "dpo_conversational": Features({"prompt": List(_MESSAGE), "chosen": List(_MESSAGE), "rejected": List(_MESSAGE)}),
+    "eval_qa": Features({"id": Value("string"), "input": Value("string"), "expected_output": Value("string")}),
 }
 # Split names each trainer expects.
 SPLIT_FILES: dict[str, dict[str, str]] = {
@@ -103,9 +106,15 @@ def split_rows(rows: list[Row], request: DatasetRequest) -> Splits:
 
 
 def row_chars(data: dict[str, Any]) -> int:
-    if "messages" in data:
-        return sum(len(m["content"]) for m in data["messages"])
-    return sum(len(v) for v in data.values() if isinstance(v, str))
+    total = 0
+    for key, value in data.items():
+        if key == "id":
+            continue
+        if isinstance(value, str):
+            total += len(value)
+        elif isinstance(value, list):
+            total += sum(len(m.get("content", "")) for m in value if isinstance(m, dict))
+    return total
 
 
 def _stats(rows: list[Row]) -> dict[str, Any]:
@@ -166,7 +175,10 @@ def validate_and_export(splits: Splits, request: DatasetRequest, folder: Path, c
         samples[split] = [r.data for r in rows[:3]]
 
     total = sum(s["rows"] for s in stats.values())
-    if total < 50:
+    if request.format in EVAL_FORMATS:
+        if total < 30:
+            warnings.append(f"Only {total} item(s): scores on so few questions swing a lot between runs.")
+    elif total < 50:
         warnings.append(f"Only {total} row(s): fine for a trial run, small for real fine-tuning.")
     if request.validation_fraction > 0 and not splits.rows["validation"]:
         warnings.append("The validation split is empty, so no validation loss will be reported.")
@@ -217,7 +229,7 @@ def _split_table(report: dict[str, Any]) -> str:
 
 
 def render_readme(request: DatasetRequest, report: dict[str, Any]) -> str:
-    sft = request.format != "cpt_text"
+    sft = request.format in SFT_FORMATS
     warnings = "".join(f"- {w}\n" for w in report["warnings"]) or "- None\n"
     head = f"""# {request.name}
 
@@ -268,6 +280,57 @@ mlx_lm.fuse --model <base model> --adapter-path adapters
 Run these from this folder: `--data .` reads `train.jsonl` and, if present, `valid.jsonl` and `test.jsonl`.
 {"`--mask-prompt` trains only on the final answer of each row, not the prompt." if sft else "Each line is a `text` record (continued pre-training); `--mask-prompt` does not apply to text data."}
 {_chat_note(request)}"""
+    elif request.target == "hf" and request.format in DPO_FORMATS:
+        files = ", ".join(f'"{s}": "data/{stem}.parquet"' for s, stem in report["split_files"].items())
+        shape = ("strings" if request.format == "dpo_standard"
+                 else "lists of `{role, content}` messages (`chosen`/`rejected` hold the assistant reply)")
+        body = f"""
+## Preference data for DPO
+
+Each row has an explicit `prompt`, a `chosen` (preferred) and a `rejected` response, as {shape}.
+This is TRL's preference format, read by `DPOTrainer` (and by Unsloth, which builds on TRL).
+Every pair comes from a real preference: a preference dataset you imported, or a reviewer's correction
+of a model answer in CorpusForge (the correction is `chosen`, the model's original `rejected`).
+
+```python
+# A sketch: check the TRL / Unsloth docs for the version you install.
+from datasets import load_dataset
+from trl import DPOConfig, DPOTrainer
+
+ds = load_dataset("parquet", data_files={{{files}}})
+trainer = DPOTrainer(
+    model="<your SFT model>",          # DPO usually starts from an instruction-tuned model
+    args=DPOConfig(output_dir="dpo-out", beta=0.1),
+    train_dataset=ds["train"],
+    eval_dataset=ds.get("validation"),
+)
+trainer.train()
+```
+
+DPO needs an NVIDIA GPU (local, Colab, Kaggle or rented); MLX LM has no DPO trainer.
+"""
+    elif request.target == "hf" and request.format in EVAL_FORMATS:
+        held = report.get("held_out", {})
+        body = f"""
+## Evaluation set
+
+`data/test.jsonl` (and `.parquet`) hold one item per line: `id`, `input` (the question or conversation) and
+`expected_output` (the reference answer). Run your model on each `input` and compare its answer with
+`expected_output`: exact match for short facts, or a rubric / an LLM judge for longer answers.
+
+```python
+from datasets import load_dataset
+items = load_dataset("parquet", data_files={{"test": "data/test.parquet"}})["test"]
+for item in items:
+    answer = generate(item["input"])          # your model
+    score(answer, item["expected_output"])    # your metric
+```
+
+**Held out from training.** CorpusForge leaves these {len(held.get("document_ids", []))} source document(s) and
+{len(held.get("pair_ids", []))} synthetic pair(s) out of this project's later training builds (unless a build turns
+that off), so the model is never evaluated on material it trained on. Datasets built *before* this set are not
+changed: rebuild them if they should exclude it.
+"""
     elif request.target == "hf":
         column = {"cpt_text": "text", "sft_messages": "messages", "sft_prompt_completion": "prompt/completion",
                   "sft_alpaca": "instruction/input/output"}[request.format]

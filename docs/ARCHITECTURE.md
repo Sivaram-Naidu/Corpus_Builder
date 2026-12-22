@@ -264,7 +264,7 @@ Two independent reviews (backend, frontend) of Phases 1–2. Fixed, each with a 
 **Not in Phase 3:**
 - Exact token counts: these need the target model's tokenizer, which comes with the Phase 7 training hand-off.
 - Pushing to the Hugging Face Hub.
-- DPO and evaluation datasets (Phase 5).
+- DPO and evaluation datasets (Phase 5, done: see below).
 
 ---
 
@@ -321,3 +321,35 @@ Two independent reviews (backend, frontend) of Phases 1–2. Fixed, each with a 
 - **The kit's own ingest/save-as stages:** not used, because CorpusForge already extracts, and the export is Phase 3's.
 - **VQA:** not used.
 - **Multi-turn generation:** not used.
+
+
+## Phase 5: preference (DPO) and evaluation datasets (implemented, Dec 2026)
+
+No new framework: Phase 5 adds formats to the Phase 3 dataset builder (Hugging Face Datasets) and uses the Phase 4 review queue as a source of real preferences.
+
+**Formats** (checked against TRL's `dataset_formats` page, Dec 2026):
+- `dpo_standard`: `prompt` / `chosen` / `rejected` strings. `dpo_conversational`: the same keys as `{role, content}` lists, `chosen`/`rejected` holding the assistant reply. Both use an explicit prompt, which TRL recommends; implicit-prompt sources are converted on import.
+- `eval_qa`: `id` / `input` / `expected_output`, exported as a single `test` split.
+- Hugging Face target only. mlx-lm has no DPO trainer. OpenAI's preference-tuning format is no longer documented: its docs say self-serve fine-tuning shut down on 15 Dec 2026, so no managed-API preference export was built.
+
+**Where preferences come from: real sources only.**
+- Imported records that already hold a preference: explicit `prompt`+`chosen`+`rejected` (aliases such as `preferred`/`non_preferred`, `better`/`worse`), message lists, ShareGPT turns, Anthropic HH transcripts (the prompt is cut after the last shared `Assistant:`), or chosen/rejected conversations with a shared beginning. CSV/XLSX tables with chosen/rejected columns are kept as one record per row.
+- Synthetic pairs a reviewer corrected. On the first edit of the answer or reasoning, the model's text is kept in `original_answer`/`original_reasoning`; the reviewer's version is `chosen`, the model's `rejected`. Approved pairs that were never edited are skipped (`not_edited`).
+- Nothing asks a model to invent a worse answer or pick a winner. Records with identical chosen and rejected, or no recoverable prompt, are skipped and counted.
+
+**Evaluation hold-out.**
+- An evaluation set's report stores the document ids and synthetic pair ids it used.
+- Later training builds of the project leave those out (`exclude_held_out`, default on), and count them as `held_out` skips. The UI shows what each evaluation set holds out and how many evaluation sets exist.
+- Deleting the evaluation set releases its items. Datasets built before an evaluation set are not changed; the evaluation README says to rebuild them.
+- Splitting is by document, so held-out items cannot reach training through another chunk of the same document.
+
+**Schema change for existing databases:** `create_all` never alters tables, so `init_db` now adds missing nullable columns (`synthetic_pairs.original_answer`, `original_reasoning`) with `ALTER TABLE ... ADD COLUMN`. It is idempotent and covered by a test.
+
+**Verified:**
+- **Tests:** `tests/test_preference_eval.py` (11 tests) covers explicit, implicit, HH and hand-mapped preference records; skipping non-preferences; evaluation rows from Q&A and chats; corrected-only synthetic preferences (the model's original kept from the first edit); TRL column layout loaded back with `load_dataset`; MLX/API targets refusing DPO; full and partial hold-out, opt-out and release on delete; and the column migration. Full suite: 103 pass.
+- **Live (browser, scratch data folder):** a JSONL file with 3 explicit-prompt records and 1 HH transcript gave 4 DPO rows (3 train, 1 validation); MLX offers no DPO formats and the API target only chat messages; a 6-row Q&A CSV gave a 6-item evaluation set holding out 6 documents; an SFT build then failed with "6 × Held out for one of this project's evaluation sets", and succeeded with the hold-out switched off. No console errors and no overflow at phone width.
+
+**Not in Phase 5:**
+- Side-by-side preference annotation (a person picking between two model answers). Corrections in the review queue are the in-app source for now.
+- Running an evaluation (generating answers and scoring them) belongs with training in Phase 7.
+- Rebuilding older training datasets automatically when an evaluation set is added.

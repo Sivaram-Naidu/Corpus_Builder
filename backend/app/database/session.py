@@ -77,6 +77,7 @@ def init_db() -> None:
 
     engine = get_engine()
     Base.metadata.create_all(engine)
+    _add_missing_columns(engine)
     # At most one queued/running job per project, enforced by the database so two
     # simultaneous requests can't both start one. (Added after the first release:
     # created here, not in the model, so existing databases get it too.)
@@ -91,3 +92,24 @@ def init_db() -> None:
             "Could not create the one-active-job-per-project index; the application check still applies.",
             exc_info=True,
         )
+
+
+# Columns added after a table first shipped. create_all() never alters an existing
+# table, so add them here (SQLite ADD COLUMN; nullable, no default needed).
+_LATER_COLUMNS: dict[str, dict[str, str]] = {
+    "synthetic_pairs": {"original_answer": "TEXT", "original_reasoning": "TEXT"},  # Phase 5
+}
+
+
+def _add_missing_columns(engine: Any) -> None:
+    from sqlalchemy import inspect
+
+    inspector = inspect(engine)
+    for table, columns in _LATER_COLUMNS.items():
+        if not inspector.has_table(table):
+            continue
+        present = {c["name"] for c in inspector.get_columns(table)}
+        with engine.begin() as conn:
+            for name, sql_type in columns.items():
+                if name not in present:
+                    conn.exec_driver_sql(f'ALTER TABLE "{table}" ADD COLUMN "{name}" {sql_type}')

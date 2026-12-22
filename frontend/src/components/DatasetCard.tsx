@@ -14,6 +14,20 @@ const TARGET_HINTS: Record<ExportTarget, string> = {
   openai: 'Chat-format JSONL to upload to a managed fine-tuning API. No GPU needed.',
 }
 const SPLIT_LABEL: Record<string, string> = { train: 'train', validation: 'validation', test: 'test' }
+type Kind = 'cpt' | 'sft' | 'dpo' | 'eval'
+const kindOf = (f: DatasetFormat): Kind =>
+  f === 'cpt_text' ? 'cpt' : f.startsWith('dpo_') ? 'dpo' : f === 'eval_qa' ? 'eval' : 'sft'
+const FORMAT_HINTS: Record<Kind, string> = {
+  cpt: 'One text record per document; long documents are split at paragraph boundaries.',
+  sft: 'Uses question/answer (or instruction/output, prompt/response) fields of CSV/XLSX rows and JSON/JSONL records, or chats already in messages format.',
+  dpo: 'Real preferences only: records with prompt, chosen and rejected fields (TRL, Anthropic HH or UltraFeedback style), or synthetic pairs you corrected. For TRL DPOTrainer / Unsloth on an NVIDIA GPU.',
+  eval: 'Held-out questions with reference answers (id / input / expected_output). Its documents and pairs are left out of later training builds.',
+}
+const FIELD_INPUTS: Record<'sft' | 'dpo' | 'eval', { key: keyof DatasetRequest['fields']; placeholder: string }[]> = {
+  sft: [{ key: 'instruction', placeholder: 'prompt: auto' }, { key: 'input', placeholder: 'context: auto' }, { key: 'output', placeholder: 'response: auto' }],
+  dpo: [{ key: 'instruction', placeholder: 'prompt: auto' }, { key: 'chosen', placeholder: 'chosen: auto' }, { key: 'rejected', placeholder: 'rejected: auto' }],
+  eval: [{ key: 'instruction', placeholder: 'question: auto' }, { key: 'input', placeholder: 'context: auto' }, { key: 'output', placeholder: 'expected answer: auto' }],
+}
 
 interface Props {
   projectId: string
@@ -37,7 +51,8 @@ export function DatasetCard({ projectId, value, onChange, system, busy, starting
   const [previewId, setPreviewId] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<string | null>(null)
   const options = system?.dataset_options
-  const sft = value ? value.format !== 'cpt_text' : false
+  const kind: Kind = value ? kindOf(value.format) : 'cpt'
+  const sft = kind !== 'cpt'
 
   const set = <K extends keyof DatasetRequest>(key: K, v: DatasetRequest[K]) => value && onChange({ ...value, [key]: v })
   const setTarget = (target: ExportTarget) => {
@@ -49,6 +64,15 @@ export function DatasetCard({ projectId, value, onChange, system, busy, starting
   const setFormat = (format: DatasetFormat) =>
     value && onChange({ ...value, format, synthetic: format === 'cpt_text' ? 'none' : value.synthetic })
   const approved = synthetic.data?.by_status.approved ?? 0
+  // Preference rows need a correction; the summary counts approved pairs, so fetch the corrected ones.
+  const corrected = useApi(
+    () => (kind === 'dpo' ? api.listPairs(projectId, { status: 'approved', limit: 200 }) : Promise.resolve(null)),
+    [projectId, refreshKey, syntheticKey, kind],
+  )
+  const usable = kind === 'dpo'
+    ? (corrected.data?.items.filter((p) => p.original_answer !== null).length ?? 0)
+    : approved
+  const heldOut = (datasets.data ?? []).filter((d) => d.format === 'eval_qa').length
 
   const remove = async (ds: DatasetSummary) => {
     if (!window.confirm(`Delete dataset "${ds.name}" and its files?`)) return
@@ -111,11 +135,7 @@ export function DatasetCard({ projectId, value, onChange, system, busy, starting
                   <option key={f} value={f}>{options.formats[f]}</option>
                 ))}
               </select>
-              <p className="mt-1 text-xs text-slate-500">
-                {sft
-                  ? 'Uses question/answer (or instruction/output, prompt/response) fields of CSV/XLSX rows and JSON/JSONL records, or chats already in messages format.'
-                  : 'One text record per document; long documents are split at paragraph boundaries.'}
-              </p>
+              <p className="mt-1 text-xs text-slate-500">{FORMAT_HINTS[kind]}</p>
             </div>
 
             {sft && (
@@ -125,13 +145,17 @@ export function DatasetCard({ projectId, value, onChange, system, busy, starting
                   onFocus={() => void synthetic.reload()}
                   onChange={(e) => set('synthetic', e.target.value as DatasetRequest['synthetic'])}>
                   <option value="none">Leave out</option>
-                  <option value="include">Add approved pairs ({formatNumber(approved)})</option>
-                  <option value="only">Approved pairs only ({formatNumber(approved)})</option>
+                  <option value="include">{kind === 'dpo' ? 'Add corrected pairs' : 'Add approved pairs'} ({formatNumber(usable)})</option>
+                  <option value="only">{kind === 'dpo' ? 'Corrected pairs only' : 'Approved pairs only'} ({formatNumber(usable)})</option>
                 </select>
-                <p className={cx('mt-1 text-xs', value.synthetic !== 'none' && approved === 0 ? 'text-amber-700' : 'text-slate-500')}>
-                  {value.synthetic !== 'none' && approved === 0
-                    ? 'No approved pairs yet: approve some in Synthetic Q&A above.'
-                    : 'Pairs approved in the Synthetic Q&A review queue. They follow their source document into the same split.'}
+                <p className={cx('mt-1 text-xs', value.synthetic !== 'none' && usable === 0 ? 'text-amber-700' : 'text-slate-500')}>
+                  {value.synthetic !== 'none' && usable === 0
+                    ? kind === 'dpo'
+                      ? 'No corrected pairs yet: edit a model answer in Synthetic Q&A and approve it.'
+                      : 'No approved pairs yet: approve some in Synthetic Q&A above.'
+                    : kind === 'dpo'
+                      ? 'Approved pairs you edited: your edit is “chosen”, the model’s original “rejected”.'
+                      : 'Pairs approved in the Synthetic Q&A review queue. They follow their source document into the same split.'}
                 </p>
               </div>
             )}
@@ -155,17 +179,16 @@ export function DatasetCard({ projectId, value, onChange, system, busy, starting
               <div className="md:col-span-2">
                 <span className="mb-1 block text-sm font-medium text-slate-700">Field names (leave empty to detect)</span>
                 <div className="grid grid-cols-3 gap-3">
-                  {(['instruction', 'input', 'output'] as const).map((k) => (
-                    <input key={k} className={inputClass} maxLength={200} aria-label={`${k} field`}
-                      placeholder={{ instruction: 'prompt: auto', input: 'context: auto', output: 'response: auto' }[k]}
-                      value={value.fields[k] ?? ''}
-                      onChange={(e) => set('fields', { ...value.fields, [k]: e.target.value.trim() || null })} />
+                  {FIELD_INPUTS[kind as 'sft' | 'dpo' | 'eval'].map(({ key, placeholder }) => (
+                    <input key={key} className={inputClass} maxLength={200} aria-label={`${placeholder.split(':')[0]} field`}
+                      placeholder={placeholder} value={value.fields[key] ?? ''}
+                      onChange={(e) => set('fields', { ...value.fields, [key]: e.target.value.trim() || null })} />
                   ))}
                 </div>
               </div>
             )}
 
-            <div className="grid grid-cols-3 gap-3 md:col-span-2">
+            {kind !== 'eval' && <div className="grid grid-cols-3 gap-3 md:col-span-2">
               <div>
                 <label className="mb-1 block text-sm font-medium text-slate-700">Validation %</label>
                 <NumberField value={Math.round(value.validation_fraction * 100)} min={0} max={50} integer
@@ -181,10 +204,17 @@ export function DatasetCard({ projectId, value, onChange, system, busy, starting
                 <NumberField value={value.seed} min={0} max={2_147_483_647} integer
                   onChange={(v) => set('seed', v)} aria-label="Seed" />
               </div>
-            </div>
-            <div className="md:col-span-2">
+            </div>}
+            <div className="space-y-3 md:col-span-2">
               <Toggle checked={value.dedupe_rows} onChange={(v) => set('dedupe_rows', v)}
                 label="Drop rows that are exact copies of an earlier row" />
+              {kind !== 'eval' && (
+                <Toggle checked={value.exclude_held_out} onChange={(v) => set('exclude_held_out', v)}
+                  label="Leave out documents and pairs used in evaluation sets"
+                  description={heldOut > 0
+                    ? `${formatNumber(heldOut)} evaluation set(s) in this project. Keeps the model from being tested on what it trained on.`
+                    : 'No evaluation sets yet in this project.'} />
+              )}
             </div>
           </fieldset>
         )}
@@ -234,6 +264,11 @@ export function DatasetCard({ projectId, value, onChange, system, busy, starting
                 {Object.keys(ds.skipped).length > 0 && (
                   <p className="mt-1 text-xs text-slate-500">
                     Skipped: {Object.entries(ds.skipped).map(([k, n]) => `${n} × ${ds.skipped_labels[k] ?? k}`).join('; ')}
+                  </p>
+                )}
+                {ds.format === 'eval_qa' && (
+                  <p className="mt-1 text-xs text-indigo-700">
+                    Held out of training builds: {formatNumber(ds.held_out_documents)} document(s), {formatNumber(ds.held_out_pairs)} synthetic pair(s).
                   </p>
                 )}
                 {ds.warnings.map((w) => (
