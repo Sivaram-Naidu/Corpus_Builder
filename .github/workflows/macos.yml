@@ -77,9 +77,10 @@ jobs:
 
   # Phase 7: generated training kits must really train. Tiny model, a few steps.
   training-kits:
-    # macOS 14 (Sonoma, Apple Silicon): the oldest supported macOS, and a different runner pool
-    # from the test job, which macOS 15 queues sometimes cannot serve.
-    runs-on: macos-14
+    # Runs after the test job rather than beside it: two Mac jobs at once often wait for a
+    # second Apple Silicon runner that never comes. (GitHub no longer offers macos-14 on arm64.)
+    needs: test
+    runs-on: macos-15
     timeout-minutes: 60
     defaults:
       run:
