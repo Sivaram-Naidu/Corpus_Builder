@@ -20,7 +20,25 @@ Automated LLM corpus builder and dataset preparation platform. CorpusForge is an
 
 ## Quick start
 
-Prerequisites: Python 3.12+, Node.js 20+.
+Prerequisites: Python 3.12+, Node.js 20+, and [uv](https://docs.astral.sh/uv/) (recommended: it creates the engine environments on Python 3.12 and downloads that Python if needed).
+
+Works on Windows, Linux and **macOS on Apple Silicon (M1–M5, macOS 14 or newer)**. Every dependency installs from prebuilt wheels there, with no compiler needed, and the `macOS (Apple Silicon)` GitHub workflow installs all engines and runs the full test suite on a Mac on every push. Intel Macs are not supported by Docling (`docling-parse` has no Intel macOS wheels).
+
+#### macOS (Apple Silicon) in one go
+
+```bash
+brew install python@3.12 node uv          # once
+git clone https://github.com/Sivaram-Naidu/Corpus_Builder.git && cd Corpus_Builder/backend
+uv venv .venv --python 3.12 && source .venv/bin/activate
+uv pip install -r requirements-dev.txt
+python scripts/setup_engine.py docling --prefetch-models   # PDF/DOCX extraction
+python scripts/setup_engine.py dpk --prefetch-models       # dedup, quality, language filters
+python scripts/setup_engine.py sdk                         # synthetic Q&A (optional)
+uvicorn app.main:app --port 8000                           # terminal 1
+cd ../frontend && npm install && npm run dev               # terminal 2 -> http://localhost:5173
+```
+
+Optional local model for synthetic Q&A: `brew install ollama && ollama pull qwen2.5:3b` (on a Mac, Ollama runs on the Apple GPU). Docling also uses the Apple GPU automatically (`CORPUSFORGE_DOCLING_DEVICE=auto`; set `cpu` if a model misbehaves).
 
 ### Backend (FastAPI)
 
@@ -280,6 +298,7 @@ Environment variables (or `backend/.env`), all prefixed with `CORPUSFORGE_`:
 | `CORPUSFORGE_ENGINES_DIR` | `backend/engines` | Isolated framework environments |
 | `CORPUSFORGE_DOCLING_TIMEOUT_SECONDS` | 3600 | Time limit for one Docling batch |
 | `CORPUSFORGE_DOCLING_NUM_THREADS` | 4 | CPU threads for Docling models |
+| `CORPUSFORGE_DOCLING_DEVICE` | auto | `auto` (Apple GPU on Apple Silicon Macs, CUDA on NVIDIA, else CPU), `cpu`, `mps` or `cuda` |
 | `CORPUSFORGE_DPK_TIMEOUT_SECONDS` | 3600 | Time limit for one IBM Data Prep Kit curation run |
 | `CORPUSFORGE_SDK_TIMEOUT_SECONDS` | 21600 | Time limit for one synthetic-generation run (local CPU models are slow) |
 | `CORPUSFORGE_LLM_API_KEY` | unset | API key for synthetic generation; overrides the key saved in Settings |

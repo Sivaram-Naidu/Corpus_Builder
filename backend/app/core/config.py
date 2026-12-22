@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -37,6 +38,9 @@ class Settings(BaseSettings):
     engines_dir: Path = BACKEND_DIR / "engines"
     docling_timeout_seconds: int = 3600  # whole Docling batch (per job)
     docling_num_threads: int = 4
+    # auto | cpu | mps | cuda (env CORPUSFORGE_DOCLING_DEVICE). auto uses the Apple GPU on an
+    # Apple Silicon Mac; set cpu if a model misbehaves on MPS.
+    docling_device: Literal["auto", "cpu", "mps", "cuda"] = "auto"
     # Models fetched by `scripts/setup_engine.py docling --prefetch-models`. Used when
     # present, so conversions run offline; otherwise Docling downloads on first use.
     docling_artifacts_path: Path = Path.home() / ".cache" / "docling" / "models"

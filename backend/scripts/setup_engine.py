@@ -93,8 +93,15 @@ def setup(name: str, prefetch: bool) -> None:
     uv = shutil.which("uv")
 
     if not env_python(venv).exists():
-        if uv:
+        if uv:  # uv downloads Python 3.12 itself if this machine does not have it
             run([uv, "venv", str(venv), "--python", ENGINE_PYTHON])
+        elif f"{sys.version_info.major}.{sys.version_info.minor}" != ENGINE_PYTHON:
+            sys.exit(
+                f"The engines are pinned to and tested on Python {ENGINE_PYTHON}, but this is Python "
+                f"{sys.version_info.major}.{sys.version_info.minor} and uv is not installed. "
+                "Install uv (macOS: `brew install uv`; any OS: https://docs.astral.sh/uv/) and rerun, "
+                f"or run this script with Python {ENGINE_PYTHON}."
+            )
         else:
             run([sys.executable, "-m", "venv", str(venv)])
     py = env_python(venv)

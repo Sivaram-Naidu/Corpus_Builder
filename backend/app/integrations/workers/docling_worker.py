@@ -62,9 +62,9 @@ def build_converter(options: dict[str, Any]) -> Any:
         pipeline.table_structure_options.do_cell_matching = True
     if options.get("document_timeout"):
         pipeline.document_timeout = float(options["document_timeout"])
-    pipeline.accelerator_options = AcceleratorOptions(
-        num_threads=int(options.get("num_threads", 4)), device=AcceleratorDevice.CPU
-    )
+    device = {"cpu": AcceleratorDevice.CPU, "mps": AcceleratorDevice.MPS,
+              "cuda": AcceleratorDevice.CUDA}.get(str(options.get("device", "auto")), AcceleratorDevice.AUTO)
+    pipeline.accelerator_options = AcceleratorOptions(num_threads=int(options.get("num_threads", 4)), device=device)
     return DocumentConverter(
         allowed_formats=[InputFormat.PDF, InputFormat.DOCX],
         format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline)},

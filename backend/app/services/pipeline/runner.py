@@ -320,6 +320,7 @@ def _run_docling(
         document_timeout=options.docling_document_timeout,
         max_document_chars=options.max_document_chars,
         num_threads=settings.docling_num_threads,
+        device=settings.docling_device,
     )
     out_dir = settings.tmp_dir / f"docling-{job.id}"
     jobs: list[DoclingFileJob] = []

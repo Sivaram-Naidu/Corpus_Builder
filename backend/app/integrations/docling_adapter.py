@@ -41,6 +41,8 @@ class DoclingOptions(BaseModel):
     document_timeout: float | None = None
     max_document_chars: int = 1_000_000
     num_threads: int = 4
+    # auto: the Apple GPU (MPS) on Apple Silicon Macs, CUDA on NVIDIA, else the CPU.
+    device: Literal["auto", "cpu", "mps", "cuda"] = "auto"
 
 
 @dataclass
