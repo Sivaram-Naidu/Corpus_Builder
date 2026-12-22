@@ -1,0 +1,313 @@
+export type TrainingObjective = 'cpt' | 'sft' | 'dpo' | 'evaluation'
+
+export interface Project {
+  id: string
+  name: string
+  description: string
+  target_model: string
+  training_objective: TrainingObjective
+  created_at: string
+  updated_at: string
+  file_count: number
+  processed_file_count: number
+  failed_file_count: number
+  document_count: number
+}
+
+export interface ProjectCreate {
+  name: string
+  description: string
+  target_model: string
+  training_objective: TrainingObjective
+}
+
+export type FileStatus = 'uploaded' | 'processing' | 'extracted' | 'failed'
+
+export interface ExtractionInfo {
+  extractor?: string
+  extractor_version?: string
+  document_count?: number
+  total_chars?: number
+  skipped_empty?: number
+  warnings?: string[]
+  languages?: Record<string, number>
+  job_id?: string
+  config_hash?: string
+}
+
+export interface SourceFile {
+  id: string
+  project_id: string
+  original_filename: string
+  extension: string
+  format: string
+  mime_type: string
+  declared_mime_type: string | null
+  encoding: string | null
+  size_bytes: number
+  sha256: string
+  status: FileStatus
+  error: string | null
+  document_count: number
+  extraction_info: ExtractionInfo
+  uploaded_at: string
+  processed_at: string | null
+}
+
+export interface UploadRejection {
+  filename: string
+  error: string
+}
+
+export interface UploadResponse {
+  accepted: SourceFile[]
+  rejected: UploadRejection[]
+}
+
+export type StageStatus =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'completed_with_errors'
+  | 'failed'
+  | 'skipped'
+
+export interface JobStage {
+  name: string
+  label: string
+  status: StageStatus
+  message: string | null
+  started_at: string | null
+  finished_at: string | null
+  stats: Record<string, unknown>
+}
+
+export type JobStatus = 'queued' | 'running' | 'completed' | 'completed_with_errors' | 'failed'
+
+export interface Job {
+  id: string
+  project_id: string | null
+  project_name: string | null
+  job_type: string
+  status: JobStatus
+  current_stage: string | null
+  progress: number
+  message: string | null
+  error: string | null
+  config: Record<string, unknown>
+  config_hash: string
+  stages: JobStage[]
+  result: Record<string, unknown>
+  app_version: string
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+}
+
+export interface DocumentSummary {
+  id: string
+  project_id: string
+  source_file_id: string
+  source_file: string
+  job_id: string | null
+  sequence: number
+  format: string
+  title: string | null
+  char_count: number
+  word_count: number
+  language: string | null
+  language_confidence: number | null
+  page_start: number | null
+  page_end: number | null
+  preview: string
+  metadata: Record<string, unknown>
+  created_at: string
+  curation: CurationInfo | null
+}
+
+export type CurationStatus = 'kept' | 'duplicate' | 'rejected'
+
+export interface CurationInfo {
+  job_id: string
+  status: CurationStatus
+  reasons: string[]
+  reason_labels: string[]
+  duplicate_of: string | null
+  dedup_method: 'exact' | 'fuzzy' | null
+  char_count: number
+  word_count: number
+  lines_removed: number
+  language: string | null
+  language_score: number | null
+}
+
+export interface CurationDetails {
+  status: CurationStatus
+  reasons: string[]
+  duplicate_of: string | null
+  dedup_method: string | null
+  lines_removed: number
+  lines_removed_by_rule: Record<string, number>
+  removed_samples: string[]
+  language: string | null
+  language_score: number | null
+  signals: Record<string, number | string | boolean>
+}
+
+export interface DocumentDetail extends DocumentSummary {
+  content: string
+  full_metadata: Record<string, unknown>
+  provenance: Record<string, unknown>
+  cleaned_content: string | null
+  curation_details: CurationDetails | null
+}
+
+export interface Paginated<T> {
+  items: T[]
+  total: number
+  offset: number
+  limit: number
+}
+
+export interface ExtractionOptions {
+  pdf_engine: 'auto' | 'docling' | 'pymupdf'
+  docx_engine: 'auto' | 'docling' | 'python-docx'
+  enable_ocr: boolean
+  ocr_engine: 'auto' | 'rapidocr' | 'easyocr' | 'tesseract'
+  docling_table_mode: 'accurate' | 'fast'
+  docling_document_timeout: number | null
+  ocr_language: string
+  ocr_min_chars_per_page: number
+  extract_tables: boolean
+  html_remove_boilerplate: boolean
+  tabular_mode: 'auto' | 'rows' | 'table'
+  text_column: string | null
+  json_text_field: string | null
+  table_rows_per_document: number
+  max_document_chars: number
+  detect_language: boolean
+}
+
+export interface ProcessRequest {
+  file_ids?: string[] | null
+  reprocess?: boolean
+  extraction?: ExtractionOptions
+}
+
+export interface CleaningOptions {
+  fix_unicode: boolean
+  remove_control_chars: boolean
+  normalize_whitespace: boolean
+  remove_boilerplate: boolean
+  custom_patterns: string[]
+}
+
+export interface DedupOptions {
+  exact: boolean
+  fuzzy: boolean
+  fuzzy_threshold: number
+  word_shingle_size: number
+}
+
+export interface FilterOptions {
+  max_replacement_char_ratio: number | null
+  min_words: number | null
+  max_words: number | null
+  max_symbol_to_word_ratio: number | null
+  max_ellipsis_line_ratio: number | null
+  max_bullet_point_ratio: number | null
+  min_alphabet_word_ratio: number | null
+  max_duplicate_line_fraction: number | null
+  max_duplicate_ngram_fraction: number | null
+  reject_lorem_ipsum: boolean
+  reject_bad_words: boolean
+  languages: string[]
+  min_language_score: number | null
+  quality_language: 'en' | 'ja' | 'de' | 'es' | 'fr'
+}
+
+export interface CurationRequest {
+  engine: 'auto' | 'dpk' | 'native'
+  cleaning: CleaningOptions
+  dedup: DedupOptions
+  filtering: FilterOptions
+}
+
+export interface RuleCount {
+  id: string
+  label: string
+  count: number
+}
+
+export interface SkippedStep {
+  id: string
+  label: string
+  reason: string
+}
+
+export interface CurationSummary {
+  curated: boolean
+  job_id: string | null
+  engine: 'dpk' | 'native' | null
+  finished_at: string | null
+  total_documents: number
+  curated_documents: number
+  not_curated: number
+  kept: number
+  duplicates: number
+  rejected: number
+  duplicates_by_method: Record<string, number>
+  rejected_by_rule: RuleCount[]
+  kept_characters: number
+  kept_languages: Record<string, number>
+  lines_removed: number
+  lines_removed_by_rule: Record<string, number>
+  skipped: SkippedStep[]
+  rules: { id: string; label: string }[]
+  latest_job: Job | null
+}
+
+export interface DashboardStats {
+  total_projects: number
+  uploaded_files: number
+  processed_files: number
+  failed_files: number
+  extracted_documents: number
+  total_characters: number
+  generated_datasets: number
+  files_by_format: Record<string, number>
+  recent_jobs: Job[]
+}
+
+export interface SystemInfo {
+  app_name: string
+  version: string
+  supported_formats: { extension: string; format: string }[]
+  max_file_bytes: number
+  max_files_per_upload: number
+  capabilities: {
+    docling: boolean
+    docling_version: string | null
+    docling_ocr_engines: string[]
+    tesseract: boolean
+    dpk: boolean
+    dpk_version: string | null
+  }
+  extraction_defaults: ExtractionOptions
+  curation_defaults: CurationRequest
+}
+
+export interface FrameworkStatus {
+  name: string
+  display_name: string
+  available: boolean
+  integrated: boolean
+  mode: 'in-process' | 'isolated-env' | 'not-installed'
+  version: string | null
+  stages: string[]
+  message: string | null
+  install_hint: string | null
+  docs_url: string | null
+  phase: string | null
+  details: Record<string, unknown>
+}

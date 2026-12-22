@@ -1,0 +1,61 @@
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel
+
+from app.schemas.curation import CurationRequest
+from app.schemas.job import JobOut
+from app.schemas.pipeline import ExtractionOptions
+
+
+class DashboardStats(BaseModel):
+    total_projects: int
+    uploaded_files: int
+    processed_files: int
+    failed_files: int
+    extracted_documents: int
+    total_characters: int
+    generated_datasets: int
+    files_by_format: dict[str, int]
+    recent_jobs: list[JobOut]
+
+
+class SupportedFormat(BaseModel):
+    extension: str
+    format: str
+
+
+class Capabilities(BaseModel):
+    docling: bool
+    docling_version: str | None = None
+    docling_ocr_engines: list[str] = []
+    tesseract: bool
+    dpk: bool = False
+    dpk_version: str | None = None
+
+
+class FrameworkStatusOut(BaseModel):
+    name: str
+    display_name: str
+    available: bool
+    integrated: bool
+    mode: str
+    version: str | None
+    stages: list[str]
+    message: str | None
+    install_hint: str | None
+    docs_url: str | None
+    phase: str | None
+    details: dict[str, Any]
+
+
+class SystemInfo(BaseModel):
+    app_name: str
+    version: str
+    supported_formats: list[SupportedFormat]
+    max_file_bytes: int
+    max_files_per_upload: int
+    capabilities: Capabilities
+    extraction_defaults: ExtractionOptions
+    curation_defaults: CurationRequest

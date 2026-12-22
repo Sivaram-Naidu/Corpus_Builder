@@ -1,0 +1,4 @@
+# Isolated environment for the Docling extraction engine (PDF / DOCX).
+# Installed by: python scripts/setup_engine.py docling
+# On Windows, PyPI's PyTorch wheels are CPU-only, so no GPU/CUDA is required.
+docling>=2.150,<3

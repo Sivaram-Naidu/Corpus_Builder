@@ -1,0 +1,181 @@
+# CorpusForge architecture: framework-orchestration upgrade
+
+This document is the assessment requested before the upgrade (Dec 2026). It compares the
+existing implementation with the updated architecture, in which CorpusForge orchestrates
+Docling, IBM Data Prep Kit, Hugging Face Datasets, Meta Synthetic Data Kit, DataTrove and
+Unsloth instead of re-implementing them. Facts about each framework come from its official
+docs and PyPI metadata, and Docling's API was checked against the installed package.
+
+**Machine this was assessed on:** Windows 11, Ryzen 5 5500U, **7.4 GB RAM**, integrated AMD
+Radeon GPU (no CUDA), Python 3.12, `uv` available. Hugging Face downloads ran at roughly
+8–64 KB/s during setup.
+
+---
+
+## 1. Current architecture (before this upgrade)
+
+- **Backend:** FastAPI + Pydantic v2 + SQLAlchemy 2 on SQLite (WAL). Modular services:
+  `ingestion` (streamed upload, extension/MIME/magic-byte/ZIP validation, read-only raw
+  storage, SHA-256), `extraction` (one extractor per format behind a common
+  `BaseExtractor` interface), `pipeline` (job runner + per-stage tracker), and `storage`
+  (local backend behind an S3-ready interface).
+- **Jobs:** thread-pool queue behind a `JobQueue` interface. Each job stores its full
+  config, a config hash and per-stage status/stats.
+- **Common schema:** every extractor yields neutral units, and these are written as
+  `{document_id, source_file, content, format, metadata, provenance}` JSONL (one artifact per
+  source file) plus SQLite index rows addressed by byte offset.
+- **Frontend:** React 19 + Vite 7 + TypeScript + Tailwind 4: dashboard, projects, new
+  project + upload, project detail (upload, options, pipeline status, files, document
+  explorer), and job history.
+- **Docling:** an optional in-process extractor existed but had never been installed or
+  tested.
+
+## 2. Reusable as-is
+
+| Component | Why it stays |
+|---|---|
+| Upload, validation, raw storage, SHA-256 integrity | Framework-independent and already hardened (path traversal, zip bombs, disguised binaries) |
+| SQLite models, storage abstraction, job queue + tracker | Every framework plugs in as a stage; no change needed |
+| Common internal schema + provenance | This is the "framework-neutral" contract the upgrade requires |
+| Native extractors (TXT/MD, CSV, XLSX, JSON/JSONL, HTML) | The upgrade explicitly keeps native parsers for simple formats |
+| PyMuPDF / python-docx extractors | Kept as lightweight fallbacks when Docling is absent, and as an explicit per-job choice |
+| Frontend shell, pages, components | Extended, not rewritten |
+| Test suite (36 tests) | All still pass unchanged |
+
+## 3. Components modified in Phase 1
+
+| Component | Change |
+|---|---|
+| `services/extraction/docling_extractor.py` | **Removed.** Replaced by `integrations/docling_adapter.py` + an isolated worker |
+| `schemas/pipeline.py` (`ExtractionOptions`) | `pdf_engine` / `docx_engine` now `auto \| docling \| native`; OCR engine, Docling table mode and per-document timeout added |
+| `services/extraction/registry.py` | Engine resolution: `auto` becomes a concrete engine **when the job is created** (stored in the job config for reproducibility) |
+| `services/pipeline/runner.py` | The extraction stage runs one Docling batch for all PDF/DOCX files, then the common indexing path. It records the frameworks used per stage |
+| `services/extraction/service.py` | Accepts a prepared extractor; adds `metadata.source_type` |
+| API | `GET /api/integrations`; Docling version and OCR engines in `/api/system/info` |
+| Frontend | Engine and OCR selectors, framework label per pipeline stage, new **Integrations** page |
+
+## 4. New dependencies
+
+| Framework | Package (verified on PyPI) | Where it runs | When |
+|---|---|---|---|
+| Docling | `docling` 2.159.1 (+ docling-core, docling-parse, torch 2.16 CPU, rapidocr) | Isolated env `backend/engines/docling` (~1.2 GB) plus ~0.4 GB of models | **Phase 1 (installed)** |
+| IBM Data Prep Kit | `data-prep-toolkit-transforms` 1.1.8 with per-transform extras (`ededup`, `fdedup`, `doc-quality`, `lang-id`, `pii-redactor`, `tokenization`, `filter`, `doc-id`) | Isolated env (Python 3.10–3.13) | Phase 2 |
+| Hugging Face Datasets | `datasets` 5.2.0 | Main env (pure Python + pyarrow) | Phase 3 |
+| Meta Synthetic Data Kit | `synthetic-data-kit` 0.0.5 (CLI: `ingest`, `create`, `curate`, `save-as`) | Isolated env + an LLM endpoint | Phase 4 |
+| DataTrove | `datatrove` 0.11.0 (Python ≥ 3.11) | Optional isolated env | Phase 6 |
+| Unsloth | `unsloth` | Separate GPU machine | Phase 7 |
+
+Nothing beyond Docling was installed in Phase 1.
+
+## 5. Dependency conflicts and risks
+
+1. **Docling pulls in PyTorch, transformers and OpenCV** (~1.2 GB). Isolating it keeps the API
+   environment small (pandas 3, SQLAlchemy 2.1). Running it as a child process returns
+   model memory to the OS after each job, which matters at 7.4 GB RAM. Batches are serialised
+   (one Docling process at a time).
+2. **Docling API drift:** in 2.159 the OCR options use `mode=OcrMode.FULL_PAGE`, and the older
+   `force_full_page_ocr` field no longer exists. The worker was written against the
+   installed API, not the docs.
+3. **Docling's DOCX backend does not fence monospace code paragraphs** (the python-docx
+   extractor does). Users who need code blocks preserved from Word can pick `python-docx`
+   per job.
+4. **IBM DPK on Windows is not officially documented.** Specific risks:
+   - `lang_id` builds fastText, and the docs mention gcc on Linux, so Windows may need the MSVC Build Tools.
+   - `rep_removal` needs Rust + gcc.
+   - `pii_redactor` uses Presidio and Flair, which pull in PyTorch.
+   - The tokenization examples recommend 64 GB RAM.
+
+   DPK works on **Parquet with a `contents` column**, and it has **no general text
+   normalisation or cleaning transform**. Phase 2 will therefore keep cleaning custom
+   (ftfy + rules) and use DPK for `ededup`, `fdedup`, `doc_quality`, `lang_id`, `filter`, and
+   (if it installs cleanly) `pii_redactor`. Each transform is verified on this machine before
+   it is wired in. If one won't run on Windows, the README will say so and a fallback will be
+   named.
+5. **The documented Python API for DPK is unclear.** The READMEs document CLI/launcher
+   invocation (`python -m dpk_<name>.transform_python --data_local_config ...`), and the
+   simplified Python classes are not confirmed. The adapter will use the documented CLI form
+   in the isolated env.
+6. **Synthetic Data Kit is early (0.0.5) and CLI-only.** Its providers are `vllm` (which doesn't
+   run natively on Windows) and `api-endpoint` (OpenAI-compatible). Local inference on Windows
+   therefore means an OpenAI-compatible local server. Its storage format (Lance vs JSON) is
+   inconsistent in its own README and must be verified in Phase 4.
+7. **DataTrove overlaps DPK** (MinHash dedup, quality filters). It stays optional, per the brief.
+8. **Unsloth requires an NVIDIA GPU with CUDA on Windows.** This machine has none, so training
+   cannot run here. Phase 7 will produce Unsloth-compatible datasets (`text`; `messages`
+   ChatML or ShareGPT `conversations`; DPO `prompt/chosen/rejected`) and a training-config
+   export. Actual training needs a CUDA machine or WSL with an NVIDIA GPU.
+9. **The network to Hugging Face was very slow during setup**, which affects first-run model
+   downloads. `python scripts/setup_engine.py docling --prefetch-models` downloads them up
+   front, and conversion afterwards is fully offline.
+
+## 6. Recommended integration order
+
+1. **Docling** (done): highest value, self-contained, independent of the other frameworks.
+2. **IBM DPK + custom cleaning:** dedup and quality need clean text. Introduce a Parquet
+   hand-off format (`document_id`, `contents`, provenance columns) between CorpusForge
+   and DPK, so DPK output never becomes the app's internal format.
+3. **HF Datasets:** CPT/SFT formatting, validation, splits, JSONL/Parquet export. This unlocks
+   usable output early.
+4. **Synthetic Data Kit + review queue:** depends on (3) for record storage and on the review UI.
+5. **DPO + evaluation datasets:** import and manual review, built on (3) and (4).
+6. **DataTrove (optional):** only where it beats the DPK transforms at scale.
+7. **Unsloth export** (training on CUDA hardware).
+8. Hardening, docs, and the quality dashboard.
+
+## Integration layer (implemented)
+
+```
+backend/app/integrations/
+  base.py               FrameworkAdapter interface + FrameworkStatus (availability, version, mode)
+  environments.py       IsolatedEnvironment: per-engine venv, subprocess JSON-lines protocol
+  docling_adapter.py    Docling: status probe, batch conversion, per-file results, crash recovery
+  registry.py           Status of every framework (planned ones are reported, never faked)
+  workers/docling_worker.py   Standalone; runs inside the Docling env
+backend/engines/<name>/requirements.txt   Pinned requirements per isolated engine
+backend/scripts/setup_engine.py           Creates/updates an engine env (uv or venv+pip)
+```
+
+Worker protocol: a JSON request file goes in, one JSON event per line comes out on stdout
+(`loading`, `file_start`, `file_done`, `finished`, `fatal`), and logs go to stderr. If the
+worker dies mid-batch (out of memory, timeout), files that already finished keep their results
+and the rest fail with the worker's last error output.
+
+---
+
+## Phase 2: IBM Data Prep Kit + custom cleaning (implemented, Dec 2026)
+
+### What runs where
+
+| Step | Engine | Notes |
+|---|---|---|
+| Cleaning and normalisation | CorpusForge (`services/cleaning`, ftfy) | DPK has no cleaning transform. Code fences are verbatim; tables, headings and indented code are protected; navigation lines must look like a menu (3 or more short, capitalised items); boilerplate phrases must make up the whole line |
+| Exact dedup | `dpk_ededup.EdedupTransform` (table API) | DPK normalisation (case, spaces, newlines, punctuation) + SHA-256. The duplicate is linked to the first kept document with the same hash |
+| Fuzzy dedup | `dpk_fdedup` orchestrator (signature → cluster → duplicate list) | Defaults: 14 bands × 8 minhashes, 5-word shingles, Jaccard 0.8. DPK keeps the longest document in a cluster. The duplicate is linked to a surviving cluster member |
+| Quality signals | `dpk_doc_quality`, `dpk_gopher_repetition_annotator` | Annotate only |
+| Language ID | `dpk_lang_id` with the local fastText `lid.176.ftz` | DPK's default is the 1.2 GB HF `model.bin`, which is impractical on this connection. `lid.176.ftz` is 0.9 MB, has the same label family, and loads through DPK's local-path loader |
+| Filtering | `dpk_filter.FilterTransform` (DuckDB keep-conditions) | The decision is DPK's AND-filter. Each rule is also run alone to record the reasons, and a consistency check against the combined result is reported |
+| Fallback (no DPK) | Native | Exact dedup with the same normalisation; word-count, language and extraction-damage rules. Fuzzy dedup and DPK-only rules are skipped, and the skip is listed in the job config and the UI |
+
+One curation job covers **all** extracted documents of a project, so duplicates are found across files. It produces one JSONL artifact (cleaned content + `metadata.curation` + curation provenance) and one `document_curation` row per document. It deletes nothing: a duplicate keeps a pointer to its original, and a rejected document keeps its failed rule ids. The previous verdicts are replaced in one transaction only after the run succeeds. Rows cascade-delete with their document, so re-extraction marks those documents as not curated.
+
+Hand-off: the app writes JSONL `{document_id, contents}` and the worker returns JSONL verdicts. Parquet, pyarrow and DPK column names stay inside the isolated env, so the API env gained **no new dependencies**.
+
+### Verified on this machine (Windows 11, Python 3.12, 7.4 GB RAM)
+
+- Clean install from `engines/dpk/requirements.txt` via `setup_engine.py dpk --prefetch-models`: 66 packages, 0.7 GB, no compiler needed. `lang_id` now uses `fasttext-predict` wheels, so the build risk noted in section 5 no longer applies.
+- Acceptance demo (`corpusforge_workflow_demo.md`), through the live API with real DPK: 3 extracted → 3 lines cleaned → 1 duplicate (fuzzy) → 2 accepted, with exactly the expected cleaned text. Note: the demo's "SHA-256 exact duplicate" claim does not hold, because `aws_s3.txt` keeps its "AWS S3" title, so the texts differ. Fuzzy dedup is what catches it.
+- Rules on real DPK: French rejected by `language`, symbol junk by `symbol_ratio`, spam by `repeated_lines`, lorem ipsum by `lorem_ipsum`, upper-cased copy by exact dedup.
+- Timing for a handful of documents: about 20 s, mostly fixed start-up (imports, fdedup launcher ~10 s, NLTK tokenizer ~5 s).
+
+### DPK 1.1.8 problems found and worked around
+
+1. **NumPy / pyarrow conflict:** fdedup pins `numpy<=1.26.4`, and the resolver picked pyarrow 27, which requires NumPy 2 (`ImportError` at import). Fixed by pinning `pyarrow==25.0.1` (the newest release that works with NumPy 1.26).
+2. **Windows paths in fdedup:** `ParamsUtils.convert_to_ast` builds dict literals without escaping, so the backslash that `os.path.join` inserts is read as an escape code (`fd\bands` became `fd<backspace>ands`), and every band folder looked empty. Fixed in the worker with an orchestrator subclass that rewrites the serialised paths to `/`.
+3. **fdedup hard-codes `int_id_column`:** the cluster step reads that key regardless of `document_id_column`. The worker names its integer id column exactly that.
+4. **fdedup DataCleaning** resolves its default duplicate-list path relative to the CWD. It isn't needed (the duplicate list is the result), so the worker runs only SignatureCalculation, ClusterAnalysis and GetDuplicateList.
+5. **Filter config keys** are `criteria_list`, `logical_operator` and `columns_to_drop` (not the CLI `filter_*` names). With the wrong keys the filter silently keeps everything. Covered by tests.
+
+### Deferred
+
+- **PII redaction (`pii_redactor`)**: pulls in Flair + PyTorch and downloads NER models from Hugging Face (hundreds of MB). At the measured 20–60 KB/s that takes hours. Not installed. Revisit when bandwidth allows, or offer Presidio's regex recognisers alone as a light option.
+- **Tokenization transform**: belongs with dataset export (Phase 3), where the target tokenizer is known.

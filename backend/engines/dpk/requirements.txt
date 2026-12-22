@@ -1,0 +1,9 @@
+# Isolated environment for IBM Data Prep Kit (Phase 2): exact + fuzzy dedup,
+# document quality, repetition, language ID and rule filtering.
+# Installed by: python scripts/setup_engine.py dpk --prefetch-models
+# Data is exchanged as Parquet inside this environment only.
+data-prep-toolkit==1.1.8
+data-prep-toolkit-transforms[ededup,fdedup,doc-quality,gopher-repetition-annotator,lang-id,filter]==1.1.8
+# fdedup pins numpy<=1.26.4; pyarrow >= 26 requires NumPy 2, so pin the last
+# pyarrow release that still supports NumPy 1.x (verified on Windows, Dec 2026).
+pyarrow==25.0.1

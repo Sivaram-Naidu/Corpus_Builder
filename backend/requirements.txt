@@ -1,0 +1,21 @@
+# Core API
+fastapi>=0.115
+uvicorn[standard]>=0.30
+python-multipart>=0.0.9
+pydantic>=2.7
+pydantic-settings>=2.3
+SQLAlchemy>=2.0.30
+
+# Document extraction
+PyMuPDF>=1.24.10
+python-docx>=1.1
+pandas>=2.2
+openpyxl>=3.1
+beautifulsoup4>=4.12
+lxml>=5.2
+defusedxml>=0.7
+
+# Text utilities
+ftfy>=6.2
+langdetect>=1.0.9
+charset-normalizer>=3.3

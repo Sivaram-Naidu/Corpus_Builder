@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# App data (uploads, extracted corpora, SQLite DB)
+backend/data/
+backend/.env
+
+# Node
+node_modules/
+frontend/dist/
+*.log
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Isolated framework environments
+backend/engines/*/.venv/
+backend/engines/*/models/
+backend/engines/*/nltk_data/
