@@ -399,7 +399,7 @@ def _sweep_stale_temp_files() -> None:
     removed = 0
     if settings.tmp_dir.is_dir():
         for path in settings.tmp_dir.iterdir():
-            if path.is_dir() and path.name.startswith(("curate-", "docling-", "dpk-")):
+            if path.is_dir() and path.name.startswith(("curate-", "dataset-", "docling-", "dpk-")):
                 shutil.rmtree(path, ignore_errors=True)
                 removed += 1
             elif path.is_file() and path.suffix in (".json", ".tmp", ".part", ".upload"):

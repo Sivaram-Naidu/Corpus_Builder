@@ -1,6 +1,6 @@
 # CorpusForge
 
-Automated LLM corpus builder and dataset preparation platform. CorpusForge is an **orchestration layer**: it connects established open-source frameworks behind one UI and one framework-neutral document schema. It ingests raw documents, extracts, cleans, deduplicates and filters them, and (in later phases) transforms them into datasets for **continued pre-training (CPT)**, **supervised fine-tuning (SFT)**, **preference alignment (DPO)** and **evaluation**.
+Automated LLM corpus builder and dataset preparation platform. CorpusForge is an **orchestration layer**: it connects established open-source frameworks behind one UI and one framework-neutral document schema. It ingests raw documents, extracts, cleans, deduplicates and filters them, and builds validated training datasets for **continued pre-training (CPT)** and **supervised fine-tuning (SFT)**, exported for MLX LM (Mac), TRL/Unsloth (NVIDIA) or managed fine-tuning APIs. **Preference alignment (DPO)** and **evaluation** datasets follow in later phases.
 
 | Stage | Framework |
 |---|---|
@@ -9,12 +9,12 @@ Automated LLM corpus builder and dataset preparation platform. CorpusForge is an
 | Normalization, cleaning | ftfy + CorpusForge rules (IBM DPK has no general text-cleaning transform) |
 | Exact + fuzzy dedup, quality & repetition filtering, language ID | **IBM Data Prep Kit** (isolated env), falling back to native exact dedup + word/language rules |
 | PII redaction, tokenization | IBM Data Prep Kit (deferred, see roadmap) |
-| Dataset formatting, validation, export | Hugging Face Datasets (Phase 3) |
+| Dataset formatting, validation, splits, export | **Hugging Face Datasets** (in-process): CPT text, SFT messages / prompt-completion / Alpaca; presets for MLX LM, TRL/Unsloth and managed APIs |
 | Synthetic QA / instruction generation | Meta Synthetic Data Kit, optional with human review (Phase 4) |
 | Large-scale processing | DataTrove, optional (Phase 6) |
 | Fine-tuning hand-off | **MLX LM** on Apple Silicon Macs (no NVIDIA needed) or **Unsloth** on NVIDIA GPUs, local or cloud (Phase 7). Training runs outside CorpusForge |
 
-> **Status: Phase 2 of the framework upgrade complete.** Docling (Phase 1) and IBM Data Prep Kit (Phase 2) are integrated through isolated environments and adapters. All 9 input formats are extracted end to end, then cleaned, deduplicated and quality-filtered, with every verdict and its reason recorded. The Integrations page reports every framework's real status. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the assessment and the [roadmap](#roadmap).
+> **Status: Phase 3 of the framework upgrade complete.** Docling (Phase 1) and IBM Data Prep Kit (Phase 2) run in isolated environments; Hugging Face Datasets (Phase 3) runs in-process. All 9 input formats are extracted, cleaned, deduplicated and quality-filtered with every verdict and its reason recorded, then turned into validated, split training datasets with a README of training commands for the chosen trainer. The Integrations page reports every framework's real status. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the assessment and the [roadmap](#roadmap).
 
 ---
 
@@ -75,7 +75,7 @@ backend/.venv/Scripts/python -m pytest      # Windows
 backend/.venv/bin/python -m pytest          # macOS / Linux
 ```
 
-Tests generate their own sample files (PDF, DOCX, XLSX, HTML, ...) and run against an isolated temporary data directory. Tests marked `docling` and `dpk` run the real engines and are skipped when those aren't installed. Use `-m "not docling and not dpk"` for a fast run. `tests/test_curation.py::test_real_dpk_acceptance_demo` is the workflow in `corpusforge_workflow_demo.md`.
+Tests generate their own sample files (PDF, DOCX, XLSX, HTML, ...) and run against an isolated temporary data directory. Tests marked `docling` and `dpk` run the real engines and are skipped when those aren't installed. Use `-m "not docling and not dpk"` for a fast run. `tests/test_curation.py::test_real_dpk_acceptance_demo` is the workflow in `corpusforge_workflow_demo.md`; `tests/test_datasets.py` covers dataset building and each export layout.
 
 ---
 
@@ -105,7 +105,7 @@ backend/scripts/           setup_engine.py
 tests/                     pytest suite + sample-file generators
 ```
 
-### Data flow (Phases 1–2)
+### Data flow (Phases 1–3)
 
 ```
 Upload ──► validate (extension, declared MIME, magic bytes, ZIP inspection, size)
@@ -121,6 +121,13 @@ POST /curate ──► Job over ALL extracted documents of the project
            language ID, DuckDB rule filter; each rule also run alone for the reasons
        ──► one curated JSONL artifact + one verdict row per document
            (kept / duplicate of <id> / rejected by <rules>); nothing is deleted
+POST /datasets ──► Job over the kept documents (or all extracted ones, if chosen)
+       ──► Transformation (HF Datasets): CPT text split at paragraphs, or SFT rows from
+           question/answer-style fields of CSV/XLSX/JSON(L) records or existing chats
+       ──► Dataset validation: typed Arrow schema per format, exact-copy rows dropped,
+           train/validation/test split by source document (no leakage), length stats
+       ──► Export: folder laid out for the trainer + README with commands + provenance
+           files mapping every row to its document, and a zip for download
 ```
 
 Curation replaces the previous verdicts only when the whole run succeeds. Re-extracting a file drops its verdicts (its documents show as "not curated" until curation runs again).
@@ -132,6 +139,8 @@ corpusforge.db                                  SQLite metadata, jobs, document 
 storage/projects/<project_id>/raw/<file_id>.<ext>          original uploads (read-only, never modified)
 storage/projects/<project_id>/extracted/<file_id>.<job_id>.jsonl  extracted documents (common schema; latest run per file)
 storage/projects/<project_id>/curated/<job_id>.jsonl       cleaned documents + curation verdict (latest run only)
+storage/projects/<project_id>/datasets/<dataset_id>/       one built dataset: training files, README.md,
+                                                            dataset_report.json, provenance/, export.zip
 tmp/                                            in-flight uploads
 ```
 
@@ -187,7 +196,7 @@ Document IDs are deterministic (`source file + extractor + sequence`), so re-run
 
 ---
 
-## API (Phases 1–2)
+## API (Phases 1–3)
 
 | Method | Path | Description |
 |---|---|---|
@@ -201,13 +210,18 @@ Document IDs are deterministic (`source file + extractor + sequence`), so re-run
 | `GET` | `/api/jobs`, `/api/jobs/{id}` | Job status, per-stage status/stats, full config + hash |
 | `POST` | `/api/projects/{id}/curate` | Start a curation job. Body: `{engine?: auto/dpk/native, cleaning?, dedup?, filtering?}` (defaults in `/api/system/info`) |
 | `GET` | `/api/projects/{id}/curation` | Kept / duplicate / rejected counts, rejections per rule, cleaning stats, skipped steps |
+| `POST` | `/api/projects/{id}/datasets` | Start a dataset build. Body: `{name, format: cpt_text/sft_messages/sft_prompt_completion/sft_alpaca, target: mlx/hf/openai, source: curated/extracted, chunk_chars, system_prompt, fields, validation_fraction, test_fraction, seed, dedupe_rows}` |
+| `GET` | `/api/projects/{id}/datasets` | Built datasets with split statistics, warnings and skipped documents |
+| `GET` | `/api/datasets/{id}` | One dataset with sample rows, its README and configuration |
+| `GET` | `/api/datasets/{id}/download` | The export as a zip |
+| `DELETE` | `/api/datasets/{id}` | Delete a dataset and its files |
 | `GET` | `/api/projects/{id}/documents` | Paginated documents with their curation verdict (`offset`, `limit`, `source_file_id`, `language`, `q`, `curation`: `kept`/`duplicate`/`rejected`/`uncurated`) |
 | `GET` | `/api/documents/{id}` | Full document: extracted content, cleaned content, curation details, metadata, provenance |
 | `GET` | `/api/stats` | Dashboard statistics |
 | `GET` | `/api/system/info` | Supported formats, limits, optional capabilities, default options |
 | `GET` | `/api/integrations` | Every framework: installed?, version, execution mode, stages, integration phase |
 
-Dataset endpoints (`/api/datasets/...`) arrive with Phases 4–7.
+Synthetic data, DPO and evaluation datasets arrive with Phases 4–5.
 
 ---
 
@@ -272,8 +286,8 @@ Updated for the framework-orchestration architecture (see [docs/ARCHITECTURE.md]
 |---|---|---|
 | 1 | Inspect & re-architect; adapter layer; **Docling** integration; end-to-end ingestion | ✅ Done |
 | 2 | **IBM Data Prep Kit** (exact + fuzzy dedup, doc quality, repetition, language ID, rule filter) + custom normalization/cleaning with before/after view | ✅ Done (PII redaction deferred, see ARCHITECTURE.md) |
-| 3 | **Hugging Face Datasets**: CPT and SFT (Alpaca, messages, prompt/completion) formatting, validation, splits, JSONL/Parquet export, with presets for MLX LM (Mac), Unsloth/TRL (NVIDIA) and managed fine-tuning APIs | Next |
-| 4 | **Meta Synthetic Data Kit**: optional QA/instruction generation with a human review queue | |
+| 3 | **Hugging Face Datasets**: CPT and SFT (Alpaca, messages, prompt/completion) formatting, validation, splits, JSONL/Parquet export, with presets for MLX LM (Mac), Unsloth/TRL (NVIDIA) and managed fine-tuning APIs | ✅ Done |
+| 4 | **Meta Synthetic Data Kit**: optional QA/instruction generation with a human review queue | Next |
 | 5 | DPO (real preference sources only) and evaluation datasets | |
 | 6 | **DataTrove** as an optional large-scale engine | |
 | 7 | Training hand-off: **MLX LM** configs for Apple Silicon Macs and **Unsloth** configs for NVIDIA GPUs (local or cloud); fuse/convert steps to run the result in Ollama / LM Studio | |

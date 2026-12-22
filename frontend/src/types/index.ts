@@ -292,9 +292,13 @@ export interface SystemInfo {
     tesseract: boolean
     dpk: boolean
     dpk_version: string | null
+    hf_datasets: boolean
+    hf_datasets_version: string | null
   }
   extraction_defaults: ExtractionOptions
   curation_defaults: CurationRequest
+  dataset_defaults: DatasetRequest
+  dataset_options: DatasetOptions
 }
 
 export interface FrameworkStatus {
@@ -310,4 +314,76 @@ export interface FrameworkStatus {
   docs_url: string | null
   phase: string | null
   details: Record<string, unknown>
+}
+
+// --- Phase 3: datasets -------------------------------------------------------
+
+export type DatasetFormat = 'cpt_text' | 'sft_messages' | 'sft_prompt_completion' | 'sft_alpaca'
+export type ExportTarget = 'mlx' | 'hf' | 'openai'
+
+export interface FieldMapping {
+  instruction: string | null
+  input: string | null
+  output: string | null
+}
+
+export interface DatasetRequest {
+  name: string
+  format: DatasetFormat
+  target: ExportTarget
+  source: 'curated' | 'extracted'
+  chunk_chars: number
+  min_chars: number
+  system_prompt: string | null
+  fields: FieldMapping
+  validation_fraction: number
+  test_fraction: number
+  seed: number
+  dedupe_rows: boolean
+}
+
+export interface DatasetOptions {
+  formats: Record<DatasetFormat, string>
+  targets: Record<ExportTarget, string>
+  target_formats: Record<ExportTarget, DatasetFormat[]>
+}
+
+export interface SplitStats {
+  rows: number
+  documents: number
+  chars: number
+  est_tokens: number
+  avg_chars?: number
+  p95_chars?: number
+  max_chars?: number
+  rows_over_2048_tokens?: number
+}
+
+export interface DatasetSummary {
+  id: string
+  project_id: string
+  job_id: string
+  name: string
+  format: DatasetFormat
+  format_label: string
+  target: ExportTarget
+  target_label: string
+  source: 'curated' | 'extracted'
+  row_count: number
+  splits: Record<string, SplitStats>
+  split_files: Record<string, string>
+  warnings: string[]
+  skipped: Record<string, number>
+  skipped_labels: Record<string, string>
+  detected_fields: Record<string, number>
+  files: string[]
+  created_at: string
+  download_url: string
+}
+
+export interface DatasetDetail extends DatasetSummary {
+  config: DatasetRequest
+  config_hash: string
+  samples: Record<string, Record<string, unknown>[]>
+  readme: string | null
 }

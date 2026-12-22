@@ -72,7 +72,7 @@ export function DashboardPage() {
             <StatCard
               label="Generated datasets"
               value={formatNumber(data.generated_datasets)}
-              hint="Dataset builders arrive in Phase 4"
+              hint="Training datasets built and exported"
               icon={<Database className="h-5 w-5" />}
             />
           </div>

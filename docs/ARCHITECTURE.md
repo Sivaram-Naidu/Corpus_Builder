@@ -60,7 +60,7 @@ Radeon GPU (no CUDA), Python 3.12, `uv` available. Hugging Face downloads ran at
 |---|---|---|---|
 | Docling | `docling` 2.159.1 (+ docling-core, docling-parse, torch 2.16 CPU, rapidocr) | Isolated env `backend/engines/docling` (~1.2 GB) plus ~0.4 GB of models | **Phase 1 (installed)** |
 | IBM Data Prep Kit | `data-prep-toolkit-transforms` 1.1.8 with per-transform extras (`ededup`, `fdedup`, `doc-quality`, `lang-id`, `pii-redactor`, `tokenization`, `filter`, `doc-id`) | Isolated env (Python 3.10–3.13) | Phase 2 |
-| Hugging Face Datasets | `datasets` 5.2.0 | Main env (pure Python + pyarrow) | Phase 3 |
+| Hugging Face Datasets | `datasets` 5.2.0 | Main env (pure Python + pyarrow) | **Phase 3 (installed)** |
 | Meta Synthetic Data Kit | `synthetic-data-kit` 0.0.5 (CLI: `ingest`, `create`, `curate`, `save-as`) | Isolated env + an LLM endpoint | Phase 4 |
 | DataTrove | `datatrove` 0.11.0 (Python ≥ 3.11) | Optional isolated env | Phase 6 |
 | Unsloth | `unsloth` | Separate NVIDIA GPU machine (local or cloud) | Phase 7 |
@@ -225,3 +225,43 @@ Two independent reviews (backend, frontend) of Phases 1–2. Fixed, each with a 
   - Other small display fixes.
 
 **Kept by design: dedup runs before quality filtering.** This is the order in the workflow spec and in DPK's own recipes. The consequence: if the document kept from a near-duplicate cluster is then rejected by a quality or language rule, its near-duplicates stay "duplicate" (linked to it) and are not re-judged. Exact duplicates have identical normalised text, so they would fail the same rules anyway. For fuzzy (≥ 0.8 similarity) clusters this is rare, and the link shows what happened.
+
+---
+
+## Phase 3: Hugging Face Datasets (implemented, Dec 2026)
+
+**Installed** `datasets==5.2.0` in the API environment. This added 10 packages (pyarrow 27, huggingface-hub 2.8, fsspec, dill, multiprocess, xxhash, tqdm, filelock, hf-xet) and changed nothing already installed (numpy 2.5, pandas 3.1). No isolated environment is needed.
+
+**Flow:** `POST /api/projects/{id}/datasets` starts a `dataset` job with stages transformation → dataset_validation → export. Only one job runs per project.
+
+| Step | What happens |
+|---|---|
+| Source | Documents kept by the latest curation, read from the curated artifact (cleaned text plus the original structured record). Optionally, every extracted document. |
+| CPT | One `text` row per document. Long documents are split with the same paragraph-boundary splitter as extraction (never inside code fences), so joining the chunks restores the text. |
+| SFT | From `metadata.record` (CSV/XLSX rows in "rows" mode, JSON/JSONL records). Existing chats (`messages`, ShareGPT `conversations`) are used as-is if roles alternate and the last turn is the assistant's. Otherwise a prompt field + optional context + a response field are detected (question/answer, instruction/input/output, prompt/response...) or mapped by the user. Field values get encoding and whitespace repair, but no boilerplate-line removal. Each document that yields no row is counted with a reason. |
+| Validation | Exact-copy rows dropped. Rows are split by **source document** with a seeded shuffle, so chunks of one document never land in both train and validation; with fewer than 3 documents it falls back to a row split, with a warning. Each split becomes a `datasets.Dataset` with an explicit `Features` schema per format. Length statistics include an estimated token count (~4 chars/token) and flag rows over ~2048 tokens (MLX's default `--max-seq-length`). |
+| Export | Written by Datasets itself (`to_json(lines=True, force_ascii=False)`, `to_parquet`) into a folder laid out per trainer, plus `README.md` with commands, `dataset_report.json` and `provenance/<split>.jsonl` (line → document, source file, chunk). Training files contain only the format's keys, because managed APIs reject unknown keys. The folder is stored under `datasets/<id>/` with an `export.zip`. |
+
+**Targets and formats (checked against each trainer's own code and docs):**
+
+| Target | Files | Formats |
+|---|---|---|
+| MLX LM | `train.jsonl`, `valid.jsonl`, `test.jsonl` (`mlx_lm/tuner/datasets.py::load_local_dataset` reads exactly these names) | `text`, `messages`, `prompt`/`completion`. `create_dataset` picks the loader from the first row's keys. Alpaca is refused: MLX does not read it. `--mask-prompt` is added only for SFT, because MLX raises an error for text data. |
+| Hugging Face / TRL / Unsloth | `data/<split>.parquet` + `.jsonl` | All four. The README notes that Alpaca needs mapping for TRL. |
+| Managed fine-tuning API | `train.jsonl`, `validation.jsonl` | `messages` only |
+
+**Verified:**
+- `tests/test_datasets.py` (11 tests) covers formatting, splitting, every export layout, and that the Parquet export loads with `load_dataset`.
+- A live browser run built a 5-row MLX chat dataset from a question/answer CSV: preview, README, zip download, phone layout and console all clean.
+- 83 tests pass in total.
+
+**Notes:**
+- On this Windows console, printing non-ASCII text showed it garbled, but the files `to_json` writes are correct UTF-8 (checked at byte level).
+- `Dataset.from_list` raises a bare `AttributeError` on a malformed nested row, so rows are checked before they reach Datasets.
+
+**Extraction change:** in `auto` mode, CSV/XLSX files with prompt/response-style columns (e.g. `question,answer`) are kept as one record per row instead of markdown tables, so they can become SFT data.
+
+**Not in Phase 3:**
+- Exact token counts: these need the target model's tokenizer, which comes with the Phase 7 training hand-off.
+- Pushing to the Hugging Face Hub.
+- DPO and evaluation datasets (Phase 5).

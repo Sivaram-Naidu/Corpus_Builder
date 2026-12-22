@@ -3,7 +3,7 @@ import type { Job } from '../types'
 import { formatDate, formatDuration } from '../utils/format'
 import { StatusBadge } from './StatusBadge'
 
-const JOB_TYPES: Record<string, string> = { process: 'Extraction', curate: 'Curation' }
+const JOB_TYPES: Record<string, string> = { process: 'Extraction', curate: 'Curation', dataset: 'Dataset build' }
 
 export function JobsTable({ jobs, showProject = true }: { jobs: Job[]; showProject?: boolean }) {
   return (

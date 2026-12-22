@@ -1,0 +1,274 @@
+"""Dataset build jobs (Phase 3): transformation -> dataset validation -> export.
+
+Reads the documents kept by the latest curation run (cleaned text and the
+original structured record) or, if asked, every extracted document; formats
+them for the requested training format; splits, validates and writes them
+with Hugging Face Datasets; and stores the export folder plus a zip."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import shutil
+from collections import Counter
+from contextlib import ExitStack
+from pathlib import Path
+from typing import Any
+
+import datasets
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.core.enums import JobStatus, StageStatus
+from app.core.exceptions import CorpusForgeError, ValidationFailed
+from app.models import DatasetExport, Document, DocumentCuration, Job, Project, SourceFile
+from app.schemas.dataset import FORMAT_LABELS, DatasetRequest
+from app.services.curation.runner import _RecordReader
+from app.services.datasets.building import split_rows, validate_and_export, zip_folder
+from app.services.datasets.formatting import SKIP_LABELS, FormatResult, format_document
+from app.services.pipeline.runner import commit_new_job, ensure_no_active_job, serialized_job_creation
+from app.services.pipeline.tracker import JobTracker, build_stages
+from app.services.storage import StorageBackend, get_storage
+from app.utils.hashing import stable_hash
+from app.utils.ids import new_id
+from app.workers.job_queue import get_job_queue
+
+logger = logging.getLogger(__name__)
+
+DATASET_STAGES: list[tuple[str, str]] = [
+    ("transformation", "Transformation"),
+    ("dataset_validation", "Dataset validation"),
+    ("export", "Export"),
+]
+
+
+def dataset_prefix(project_id: str, dataset_id: str) -> str:
+    return f"projects/{project_id}/datasets/{dataset_id}/"
+
+
+def _applied_curation_job(db: Session, project_id: str) -> str | None:
+    return db.scalar(select(DocumentCuration.job_id).where(DocumentCuration.project_id == project_id).limit(1))
+
+
+@serialized_job_creation
+def create_dataset_job(db: Session, project: Project, request: DatasetRequest) -> Job:
+    ensure_no_active_job(db, project.id)
+    if request.source == "curated":
+        count = db.scalar(select(func.count()).select_from(DocumentCuration).where(
+            DocumentCuration.project_id == project.id, DocumentCuration.status == "kept"))
+        if not count:
+            raise ValidationFailed(
+                "No curated documents to build from. Run curation first, or build from extracted documents."
+            )
+    else:
+        count = db.scalar(select(func.count(Document.id)).where(Document.project_id == project.id))
+        if not count:
+            raise ValidationFailed("This project has no extracted documents yet. Run extraction first.")
+
+    settings = get_settings()
+    config = {
+        "dataset": request.model_dump(mode="json"),
+        "document_count": count,
+        "curation_job_id": _applied_curation_job(db, project.id) if request.source == "curated" else None,
+        "engines": {"datasets": datasets.__version__},
+    }
+    job = Job(
+        project_id=project.id,
+        job_type="dataset",
+        status=JobStatus.QUEUED,
+        config=config,
+        config_hash=stable_hash(config),
+        stages=build_stages(DATASET_STAGES),
+        result={},
+        app_version=settings.app_version,
+        message=f"Queued dataset '{request.name}' from {count} document(s).",
+    )
+    commit_new_job(db, job)
+    get_job_queue().submit(run_dataset_job, job.id)
+    return job
+
+
+def run_dataset_job(job_id: str) -> None:
+    from app.database.session import session_scope
+
+    storage = get_storage()
+    with session_scope() as db:
+        job = db.get(Job, job_id)
+        if job is None:
+            logger.error("Job %s not found", job_id)
+            return
+        work = get_settings().tmp_dir / f"dataset-{job.id}"
+        try:
+            _execute(db, job, JobTracker(db, job), storage, work)
+        except Exception as exc:
+            if isinstance(exc, CorpusForgeError):
+                logger.warning("Dataset job %s failed: %s", job_id, exc.message)
+            else:
+                logger.exception("Dataset job %s failed", job_id)
+            db.rollback()
+            job = db.get(Job, job_id)
+            if job is not None:
+                message = getattr(exc, "message", None) or f"Unexpected error: {type(exc).__name__}: {exc}"
+                JobTracker(db, job).fail(message)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def _source_rows(db: Session, project_id: str, source: str) -> list[Any]:
+    """(document_id, source filename, storage_key, offset, length) in a stable order."""
+    order = (SourceFile.uploaded_at, Document.source_file_id, Document.sequence)
+    if source == "curated":
+        stmt = (
+            select(Document.id, SourceFile.original_filename, DocumentCuration.storage_key,
+                   DocumentCuration.byte_offset, DocumentCuration.byte_length)
+            .join(DocumentCuration, DocumentCuration.document_id == Document.id)
+            .join(SourceFile, SourceFile.id == Document.source_file_id)
+            .where(Document.project_id == project_id, DocumentCuration.status == "kept")
+        )
+    else:
+        stmt = (
+            select(Document.id, SourceFile.original_filename, Document.storage_key,
+                   Document.byte_offset, Document.byte_length)
+            .join(SourceFile, SourceFile.id == Document.source_file_id)
+            .where(Document.project_id == project_id)
+        )
+    return list(db.execute(stmt.order_by(*order)).all())
+
+
+def _skip_summary(skipped: dict[str, int]) -> str:
+    return "; ".join(f"{n} × {SKIP_LABELS.get(reason, reason)}" for reason, n in Counter(skipped).most_common())
+
+
+def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend, work: Path) -> None:
+    tracker.start()
+    request = DatasetRequest.model_validate(job.config["dataset"])
+    project = db.get(Project, job.project_id)
+    work.mkdir(parents=True, exist_ok=True)
+
+    # --- Transformation ------------------------------------------------------
+    tracker.start_stage("transformation", f"Formatting documents as {FORMAT_LABELS[request.format]}")
+    rows = _source_rows(db, job.project_id, request.source)
+    if not rows:
+        raise ValidationFailed("There are no documents to build from (they may have been re-extracted or re-curated).")
+    result = FormatResult()
+    with ExitStack() as stack:
+        reader = _RecordReader(storage, stack)
+        for index, (doc_id, filename, key, offset, length) in enumerate(rows):
+            if index % 200 == 0:
+                tracker.progress(0.6 * index / len(rows), f"Formatting document {index + 1} of {len(rows)}")
+            record = reader.read(key, offset, length)
+            format_document(doc_id, filename, record.content, record.metadata, request, result)
+
+    if request.dedupe_rows:
+        seen: set[str] = set()
+        unique = []
+        for row in result.rows:
+            fingerprint = json.dumps(row.data, sort_keys=True, ensure_ascii=False)
+            if fingerprint in seen:
+                result.skip("duplicate_row")
+                continue
+            seen.add(fingerprint)
+            unique.append(row)
+        result.rows = unique
+
+    if not result.rows:
+        raise ValidationFailed(
+            f"No training rows could be made from {len(rows)} document(s): {_skip_summary(result.skipped)}."
+            + (" For instruction tuning, upload CSV/XLSX or JSON/JSONL with prompt and response columns "
+               "(or set the field names)." if request.format != "cpt_text" else "")
+        )
+    transform_stats = {
+        "documents": len(rows),
+        "rows": len(result.rows),
+        "skipped": result.skipped,
+        "detected_fields": result.detected_fields,
+        "framework": "Hugging Face Datasets",
+    }
+    tracker.finish_stage(
+        "transformation", StageStatus.COMPLETED,
+        f"Made {len(result.rows)} row(s) from {len(rows)} document(s)"
+        + (f"; skipped: {_skip_summary(result.skipped)}" if result.skipped else ""),
+        transform_stats,
+    )
+
+    # --- Validation (typed schema, splits, statistics) ------------------------
+    tracker.start_stage("dataset_validation", "Splitting and validating")
+    tracker.progress(0.7)
+    splits = split_rows(result.rows, request)
+    dataset_id = new_id()
+    folder = work / "export"
+    context = {
+        "dataset_id": dataset_id,
+        "project_name": project.name if project else "",
+        "source": request.source,
+        "source_label": "documents kept by curation (cleaned)" if request.source == "curated"
+        else "all extracted documents (not curated)",
+        "curation_job_id": job.config.get("curation_job_id"),
+        "build_job_id": job.id,
+        "config_hash": job.config_hash,
+        "skipped": result.skipped,
+        "detected_fields": result.detected_fields,
+    }
+    output = validate_and_export(splits, request, folder, context)
+    split_summary = {name: s["rows"] for name, s in output.stats.items()}
+    tracker.finish_stage(
+        "dataset_validation", StageStatus.COMPLETED,
+        "Schema valid; " + ", ".join(f"{n} {name}" for name, n in split_summary.items() if n)
+        + (f"; {len(output.warnings)} warning(s)" if output.warnings else ""),
+        {"splits": split_summary, "split_level": splits.level, "warnings": len(output.warnings),
+         "framework": "Hugging Face Datasets"},
+    )
+
+    # --- Export -----------------------------------------------------------------
+    tracker.start_stage("export", "Writing the export")
+    tracker.progress(0.9)
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", request.name).strip("-.") or "dataset"
+    zip_path = work / "export.zip"
+    zip_folder(folder, output.files, zip_path, slug)
+    prefix = dataset_prefix(job.project_id, dataset_id)
+    stored: list[str] = []
+    try:
+        for rel in output.files:
+            key = prefix + rel.as_posix()
+            storage.put_file(key, folder / rel)
+            stored.append(key)
+        storage.put_file(prefix + "export.zip", zip_path)
+        stored.append(prefix + "export.zip")
+        total_rows = sum(split_summary.values())
+        db.add(DatasetExport(
+            id=dataset_id, project_id=job.project_id, job_id=job.id, name=request.name,
+            format=request.format, target=request.target, source=request.source,
+            config=job.config["dataset"], config_hash=job.config_hash, row_count=total_rows,
+            splits=output.stats,
+            report={"warnings": output.warnings, "skipped": result.skipped,
+                    "detected_fields": result.detected_fields, "split_level": splits.level,
+                    "files": [rel.as_posix() for rel in output.files], "zip_name": f"{slug}.zip",
+                    "curation_job_id": job.config.get("curation_job_id")},
+            samples=output.samples, storage_prefix=prefix,
+        ))
+        db.commit()
+    except Exception:
+        db.rollback()
+        for key in stored:  # never leave files without a dataset row
+            try:
+                storage.delete(key)
+            except OSError:
+                logger.warning("Could not remove %s after a failed export", key)
+        raise
+
+    tracker.finish_stage("export", StageStatus.COMPLETED, f"Exported {total_rows} row(s) for {request.target}",
+                         {"files": len(stored), "framework": "Hugging Face Datasets"})
+    tracker.complete(
+        JobStatus.COMPLETED,
+        f"Built dataset '{request.name}': {total_rows} row(s)"
+        + (f", {len(output.warnings)} warning(s)" if output.warnings else ""),
+        {"dataset_id": dataset_id, "rows": total_rows, "splits": split_summary,
+         "skipped": result.skipped, "warnings": output.warnings},
+    )
+
+
+def delete_dataset_files(storage: StorageBackend, dataset: DatasetExport) -> None:
+    for key in list(storage.iter_keys(dataset.storage_prefix)):
+        storage.delete(key)

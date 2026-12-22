@@ -40,7 +40,7 @@ class ExtractionOptions(BaseModel):
     tabular_mode: Literal["auto", "rows", "table"] = Field(
         default="auto",
         description="rows: one document per row/record; table: markdown tables; "
-        "auto: rows if a text column exists, otherwise table.",
+        "auto: rows if a text column or instruction/answer columns exist, otherwise table.",
     )
     text_column: str | None = Field(default=None, max_length=200)
     json_text_field: str | None = Field(default=None, max_length=200)

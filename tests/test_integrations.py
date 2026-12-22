@@ -67,7 +67,10 @@ def test_registry_lists_planned_frameworks_without_claiming_integration() -> Non
     # Phase 2: DPK is integrated; in the test env it is not installed and says so.
     dpk = statuses["ibm_dpk"]
     assert dpk.integrated and not dpk.available and "native engine" in (dpk.message or "")
-    for name in ("hf_datasets", "synthetic_data_kit", "datatrove", "unsloth"):
+    # Phase 3: Hugging Face Datasets runs in-process and is integrated.
+    hf = statuses["hf_datasets"]
+    assert hf.integrated and hf.available and hf.mode == "in-process"
+    for name in ("synthetic_data_kit", "datatrove", "unsloth"):
         assert statuses[name].integrated is False
         assert statuses[name].phase
 

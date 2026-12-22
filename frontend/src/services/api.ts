@@ -3,6 +3,9 @@ import type {
   CurationStatus,
   CurationSummary,
   DashboardStats,
+  DatasetDetail,
+  DatasetRequest,
+  DatasetSummary,
   DocumentDetail,
   DocumentSummary,
   FrameworkStatus,
@@ -57,6 +60,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
   })
   if (!res.ok) throw await parseError(res)
+  if (res.status === 204) return undefined as T
   return (await res.json()) as T
 }
 
@@ -129,6 +133,13 @@ export const api = {
     },
   ) => request<Paginated<DocumentSummary>>(`/projects/${projectId}/documents${query(params)}`),
   getDocument: (id: string) => request<DocumentDetail>(`/documents/${id}`),
+
+  buildDataset: (projectId: string, body: DatasetRequest) =>
+    request<Job>(`/projects/${projectId}/datasets`, { method: 'POST', body: JSON.stringify(body) }),
+  listDatasets: (projectId: string) => request<DatasetSummary[]>(`/projects/${projectId}/datasets`),
+  getDataset: (id: string) => request<DatasetDetail>(`/datasets/${id}`),
+  deleteDataset: (id: string) => request<void>(`/datasets/${id}`, { method: 'DELETE' }),
+  datasetDownloadUrl: (id: string) => `${BASE}/datasets/${id}/download`,
 }
 
 export function errorMessage(error: unknown): string {

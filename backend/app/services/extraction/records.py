@@ -10,6 +10,7 @@ from typing import Any
 from app.core.exceptions import ExtractionError
 from app.schemas.pipeline import ExtractionOptions
 from app.services.extraction.base import ExtractedUnit
+from app.utils.sft_fields import looks_like_sft
 from app.utils.text import render_markdown_table
 
 TEXT_FIELD_CANDIDATES = ("text", "content", "body", "document", "article", "passage", "paragraph")
@@ -75,7 +76,9 @@ def tabular_units(
     text_column = choose_text_column(header, options.text_column)
     mode = options.tabular_mode
     if mode == "auto":
-        mode = "rows" if text_column else "table"
+        # One record per row when rows are documents (a text column) or
+        # instruction-tuning pairs (e.g. question/answer columns); else tables.
+        mode = "rows" if text_column or looks_like_sft(header) else "table"
 
     if mode == "rows":
         for row_number, values in rows:

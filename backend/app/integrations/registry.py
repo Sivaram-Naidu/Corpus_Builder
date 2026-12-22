@@ -1,8 +1,8 @@
 """Framework registry: one place that reports every framework in the target
 architecture, whether it is installed, and whether CorpusForge integrates it yet.
 
-Docling (Phase 1) and IBM Data Prep Kit (Phase 2) have adapters with real
-operations. The other entries are status probes only (installed? which version? hardware OK?) labelled with the
+Docling (Phase 1), IBM Data Prep Kit (Phase 2) and Hugging Face Datasets
+(Phase 3) are integrated with real operations. The other entries are status probes only (installed? which version? hardware OK?) labelled with the
 phase in which they are planned, so the UI never presents an unintegrated
 framework as working."""
 
@@ -16,6 +16,7 @@ from app.integrations.base import FrameworkStatus
 from app.integrations.docling_adapter import get_docling_adapter
 from app.integrations.dpk_adapter import get_dpk_adapter
 from app.integrations.environments import IsolatedEnvironment
+from app.integrations.hf_datasets_adapter import hf_datasets_status
 
 
 @dataclass(frozen=True)
@@ -32,15 +33,6 @@ class PlannedFramework:
 
 
 PLANNED: tuple[PlannedFramework, ...] = (
-    PlannedFramework(
-        name="hf_datasets",
-        display_name="Hugging Face Datasets",
-        package="datasets",
-        stages=("transformation", "dataset_validation", "export"),
-        phase="Phase 3",
-        docs_url="https://huggingface.co/docs/datasets",
-        install_hint="pip install datasets",
-    ),
     PlannedFramework(
         name="synthetic_data_kit",
         display_name="Meta Synthetic Data Kit",
@@ -142,6 +134,7 @@ def all_framework_statuses(refresh: bool = False) -> list[FrameworkStatus]:
         get_docling_adapter().status(refresh=refresh),
         native_parsers_status(),
         get_dpk_adapter().status(refresh=refresh),
+        hf_datasets_status(),
     ]
     statuses.extend(_cached_planned(refresh))
     return statuses

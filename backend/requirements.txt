@@ -20,3 +20,6 @@ ftfy>=6.2
 regex>=2024.11.6        # user-supplied patterns run with a timeout (ReDoS safety)
 langdetect>=1.0.9
 charset-normalizer>=3.3
+
+# Dataset building (Phase 3)
+datasets==5.2.0          # pulls in pyarrow; verified with numpy 2.5 / pandas 3.1

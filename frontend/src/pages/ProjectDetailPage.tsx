@@ -3,8 +3,9 @@ import { Link, useParams } from 'react-router-dom'
 import { ArrowLeft, Play, RefreshCw, SlidersHorizontal, Upload } from 'lucide-react'
 import { api, errorMessage } from '../services/api'
 import { useApi, usePolling } from '../hooks/useApi'
-import type { CurationRequest, CurationStatus, ExtractionOptions, Job, UploadResponse } from '../types'
+import type { CurationRequest, CurationStatus, DatasetRequest, ExtractionOptions, Job, UploadResponse } from '../types'
 import { CurationCard } from '../components/CurationCard'
+import { DatasetCard } from '../components/DatasetCard'
 import { DocumentExplorer } from '../components/DocumentExplorer'
 import { ExtractionOptionsPanel } from '../components/ExtractionOptionsPanel'
 import { FileDropzone } from '../components/FileDropzone'
@@ -38,15 +39,19 @@ export function ProjectDetailPage() {
   const [curationOptions, setCurationOptions] = useState<CurationRequest>()
   const [curationFilter, setCurationFilter] = useState<CurationStatus | 'uncurated' | ''>('')
   const [startingCuration, setStartingCuration] = useState(false)
+  const [datasetOptions, setDatasetOptions] = useState<DatasetRequest>()
+  const [startingDataset, setStartingDataset] = useState(false)
 
   useEffect(() => {
     if (system.data && !options) setOptions(system.data.extraction_defaults)
     if (system.data && !curationOptions) setCurationOptions(system.data.curation_defaults)
-  }, [system.data, options, curationOptions])
+    if (system.data && !datasetOptions) setDatasetOptions(system.data.dataset_defaults)
+  }, [system.data, options, curationOptions, datasetOptions])
 
   const latestJob = jobs.data?.[0]
   const latestExtraction = jobs.data?.find((j) => j.job_type === 'process')
   const latestCuration = jobs.data?.find((j) => j.job_type === 'curate')
+  const latestDataset = jobs.data?.find((j) => j.job_type === 'dataset')
   const running = isActive(latestJob)
 
   const refreshAll = async () => {
@@ -112,6 +117,20 @@ export function ProjectDetailPage() {
       setActionError(errorMessage(err))
     } finally {
       setStartingCuration(false)
+    }
+  }
+
+  const startDataset = async () => {
+    if (!datasetOptions) return
+    setActionError(undefined)
+    setStartingDataset(true)
+    try {
+      await api.buildDataset(projectId, datasetOptions)
+      await refreshAll()
+    } catch (err) {
+      setActionError(errorMessage(err))
+    } finally {
+      setStartingDataset(false)
     }
   }
 
@@ -232,7 +251,7 @@ export function ProjectDetailPage() {
                   </div>
                 </div>
               )}
-              <PipelineStatus job={latestJob} extractionJob={latestExtraction} curationJob={latestCuration} />
+              <PipelineStatus job={latestJob} extractionJob={latestExtraction} curationJob={latestCuration} datasetJob={latestDataset} />
             </div>
           </Card>
         </div>
@@ -247,6 +266,20 @@ export function ProjectDetailPage() {
           documentCount={p.document_count}
           onRun={startCuration}
           onShow={showCurated}
+        />
+
+        <DatasetCard
+          projectId={projectId}
+          value={datasetOptions}
+          onChange={setDatasetOptions}
+          system={system.data}
+          busy={running}
+          starting={startingDataset}
+          canBuild={p.document_count > 0}
+          curated={!!curation.data?.curated}
+          refreshKey={docsRefreshKey}
+          onBuild={startDataset}
+          onError={setActionError}
         />
 
         <Card>

@@ -131,7 +131,7 @@ export function ExtractionOptionsPanel({ value, onChange, capabilities, disabled
             value={value.tabular_mode}
             onChange={(e) => set('tabular_mode', e.target.value as ExtractionOptions['tabular_mode'])}
           >
-            <option value="auto">Auto: rows if a text column exists, else tables</option>
+            <option value="auto">Auto: rows if a text column or question/answer columns exist, else tables</option>
             <option value="rows">One document per row</option>
             <option value="table">Markdown tables</option>
           </select>

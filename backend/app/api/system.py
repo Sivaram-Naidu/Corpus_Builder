@@ -10,8 +10,10 @@ from app.api.deps import jobs_out
 from app.core.config import get_settings
 from app.core.enums import FileStatus
 from app.database.session import get_db
-from app.models import Document, Job, Project, SourceFile
+from app.models import DatasetExport, Document, Job, Project, SourceFile
 from app.schemas.curation import CurationRequest
+from app.schemas.dataset import FORMAT_LABELS, TARGET_FORMATS, TARGET_LABELS, DatasetRequest
+from app.schemas.dataset_out import DatasetOptions
 from app.schemas.pipeline import ExtractionOptions
 from app.schemas.system import (
     Capabilities,
@@ -22,6 +24,7 @@ from app.schemas.system import (
 )
 from app.integrations.docling_adapter import get_docling_adapter
 from app.integrations.dpk_adapter import get_dpk_adapter
+from app.integrations.hf_datasets_adapter import hf_datasets_status
 from app.integrations.registry import all_framework_statuses
 from app.services.ingestion.file_types import EXTENSION_FORMATS
 
@@ -49,9 +52,16 @@ def system_info() -> SystemInfo:
             tesseract=shutil.which("tesseract") is not None,
             dpk=(dpk := get_dpk_adapter().status()).available,
             dpk_version=dpk.version,
+            hf_datasets=(hf := hf_datasets_status()).available,
+            hf_datasets_version=hf.version,
         ),
         extraction_defaults=ExtractionOptions(),
         curation_defaults=CurationRequest(),
+        dataset_defaults=DatasetRequest(),
+        dataset_options=DatasetOptions(
+            formats=FORMAT_LABELS, targets=TARGET_LABELS,
+            target_formats={t: list(f) for t, f in TARGET_FORMATS.items()},
+        ),
     )
 
 
@@ -78,7 +88,7 @@ def dashboard_stats(db: Session = Depends(get_db)) -> DashboardStats:
         ),
         extracted_documents=count(select(func.count(Document.id))),
         total_characters=count(select(func.coalesce(func.sum(Document.char_count), 0))),
-        generated_datasets=0,  # dataset generation arrives in Phase 4
+        generated_datasets=count(select(func.count(DatasetExport.id))),
         files_by_format=dict(
             db.execute(select(SourceFile.format, func.count(SourceFile.id)).group_by(SourceFile.format)).all()
         ),

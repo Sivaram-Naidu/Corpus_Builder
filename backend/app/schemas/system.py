@@ -5,6 +5,8 @@ from typing import Any
 from pydantic import BaseModel
 
 from app.schemas.curation import CurationRequest
+from app.schemas.dataset import DatasetRequest
+from app.schemas.dataset_out import DatasetOptions
 from app.schemas.job import JobOut
 from app.schemas.pipeline import ExtractionOptions
 
@@ -33,6 +35,8 @@ class Capabilities(BaseModel):
     tesseract: bool
     dpk: bool = False
     dpk_version: str | None = None
+    hf_datasets: bool = False
+    hf_datasets_version: str | None = None
 
 
 class FrameworkStatusOut(BaseModel):
@@ -59,3 +63,5 @@ class SystemInfo(BaseModel):
     capabilities: Capabilities
     extraction_defaults: ExtractionOptions
     curation_defaults: CurationRequest
+    dataset_defaults: DatasetRequest
+    dataset_options: DatasetOptions

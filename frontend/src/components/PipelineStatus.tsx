@@ -12,9 +12,9 @@ const PIPELINE: { name: string; label: string; framework: string; phase?: string
   { name: 'cleaning', label: 'Cleaning & normalization', framework: 'ftfy + CorpusForge rules' },
   { name: 'deduplication', label: 'Deduplication', framework: 'IBM Data Prep Kit' },
   { name: 'filtering', label: 'Quality filtering', framework: 'IBM Data Prep Kit' },
-  { name: 'dataset_validation', label: 'Dataset validation', framework: 'HF Datasets', phase: 'Phase 3' },
-  { name: 'transformation', label: 'Transformation', framework: 'HF Datasets', phase: 'Phase 3' },
-  { name: 'export', label: 'Export', framework: 'HF Datasets', phase: 'Phase 3' },
+  { name: 'transformation', label: 'Transformation', framework: 'Hugging Face Datasets' },
+  { name: 'dataset_validation', label: 'Dataset validation', framework: 'Hugging Face Datasets' },
+  { name: 'export', label: 'Export', framework: 'Hugging Face Datasets' },
 ]
 
 function StageIcon({ stage }: { stage?: JobStage }) {
@@ -45,6 +45,10 @@ function statSummary(stats: Record<string, unknown>): string[] {
   if (n('lines_removed') !== undefined) out.push(`${n('lines_removed')} line(s) removed`)
   if (n('unique_documents') !== undefined) out.push(`${n('unique_documents')} unique`)
   if (n('accepted') !== undefined) out.push(`${n('accepted')} accepted · ${n('rejected')} rejected`)
+  if (n('rows') !== undefined) out.push(`${n('rows')} rows`)
+  const splits = stats.splits as Record<string, number> | undefined
+  if (splits) out.push(Object.entries(splits).filter(([, v]) => v).map(([k, v]) => `${v} ${k}`).join(' · '))
+  if (n('files') !== undefined) out.push(`${n('files')} files`)
   return out
 }
 
@@ -58,9 +62,21 @@ function frameworksUsed(stats: Record<string, unknown>): string | null {
 }
 
 /** `job` is shown in the header (latest job of any kind). Stages come from the
- *  latest extraction job and the latest curation job. */
-export function PipelineStatus({ job, extractionJob, curationJob }: { job?: Job; extractionJob?: Job; curationJob?: Job }) {
-  const byName = new Map([...(extractionJob?.stages ?? []), ...(curationJob?.stages ?? [])].map((s) => [s.name, s]))
+ *  latest extraction, curation and dataset-build jobs. */
+export function PipelineStatus({
+  job,
+  extractionJob,
+  curationJob,
+  datasetJob,
+}: {
+  job?: Job
+  extractionJob?: Job
+  curationJob?: Job
+  datasetJob?: Job
+}) {
+  const byName = new Map(
+    [...(extractionJob?.stages ?? []), ...(curationJob?.stages ?? []), ...(datasetJob?.stages ?? [])].map((s) => [s.name, s]),
+  )
   const active = job && (job.status === 'queued' || job.status === 'running')
 
   return (

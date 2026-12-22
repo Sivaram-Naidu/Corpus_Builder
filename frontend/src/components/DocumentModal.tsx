@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useId, useState } from 'react'
 import { X } from 'lucide-react'
 import { api } from '../services/api'
 import { useApi } from '../hooks/useApi'
+import { useModal } from '../hooks/useModal'
 import { formatNumber } from '../utils/format'
 import { ErrorBanner, Spinner, cx } from './ui'
 import { StatusBadge } from './StatusBadge'
@@ -15,51 +16,12 @@ export function DocumentModal({ documentId, onClose }: { documentId: string; onC
   // useApi keeps the previous result while a new one loads: never show another document's content.
   const doc = data?.id === currentId ? data : undefined
   const titleId = useId()
-  const dialogRef = useRef<HTMLDivElement>(null)
-  const closeRef = useRef<HTMLButtonElement>(null)
+  const { dialogRef, initialFocusRef: closeRef } = useModal(onClose)
   const [tab, setTab] = useState<Tab>('content')
   const tabs: Tab[] = doc?.curation
     ? ['content', 'cleaned', 'curation', 'metadata', 'provenance']
     : ['content', 'metadata', 'provenance']
   const label = (t: Tab) => (t === 'content' ? 'extracted' : t)
-
-  // Focus moves into the dialog, Tab stays inside it, the page behind doesn't
-  // scroll, and focus returns to the opening element on close.
-  useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null
-    const overflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    closeRef.current?.focus()
-    return () => {
-      document.body.style.overflow = overflow
-      opener?.focus?.()
-    }
-  }, [])
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') return onClose()
-      if (e.key !== 'Tab' || !dialogRef.current) return
-      const focusable = dialogRef.current.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
-      )
-      if (focusable.length === 0) return
-      const first = focusable[0]
-      const last = focusable[focusable.length - 1]
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault()
-        last.focus()
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault()
-        first.focus()
-      } else if (!dialogRef.current.contains(document.activeElement)) {
-        e.preventDefault()
-        first.focus()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" onClick={onClose}>
