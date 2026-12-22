@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { ArrowLeft, Play, RefreshCw, SlidersHorizontal, Upload } from 'lucide-react'
 import { api, errorMessage } from '../services/api'
 import { useApi, usePolling } from '../hooks/useApi'
-import type { CurationRequest, CurationStatus, DatasetRequest, ExtractionOptions, Job, UploadResponse } from '../types'
+import type { CurationRequest, CurationStatus, DatasetRequest, ExtractionOptions, Job, SyntheticRequest, UploadResponse } from '../types'
 import { CurationCard } from '../components/CurationCard'
 import { DatasetCard } from '../components/DatasetCard'
 import { DocumentExplorer } from '../components/DocumentExplorer'
@@ -12,6 +12,7 @@ import { FileDropzone } from '../components/FileDropzone'
 import { FilesTable } from '../components/FilesTable'
 import { JobsTable } from '../components/JobsTable'
 import { PipelineStatus } from '../components/PipelineStatus'
+import { SyntheticCard } from '../components/SyntheticCard'
 import { Button, Card, CardHeader, EmptyState, ErrorBanner, PageHeader, ProgressBar, Spinner, Toggle } from '../components/ui'
 import { OBJECTIVES, formatDate, formatNumber } from '../utils/format'
 
@@ -25,6 +26,7 @@ export function ProjectDetailPage() {
   const jobs = useApi(() => api.listProjectJobs(projectId, 100), [projectId])
   const system = useApi(() => api.systemInfo(), [])
   const curation = useApi(() => api.curationSummary(projectId), [projectId])
+  const llm = useApi(() => api.llmSettings(), [])
 
   const [pending, setPending] = useState<File[]>([])
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
@@ -41,12 +43,16 @@ export function ProjectDetailPage() {
   const [startingCuration, setStartingCuration] = useState(false)
   const [datasetOptions, setDatasetOptions] = useState<DatasetRequest>()
   const [startingDataset, setStartingDataset] = useState(false)
+  const [syntheticOptions, setSyntheticOptions] = useState<SyntheticRequest>()
+  const [startingSynthetic, setStartingSynthetic] = useState(false)
+  const [syntheticKey, setSyntheticKey] = useState(0)
 
   useEffect(() => {
     if (system.data && !options) setOptions(system.data.extraction_defaults)
     if (system.data && !curationOptions) setCurationOptions(system.data.curation_defaults)
     if (system.data && !datasetOptions) setDatasetOptions(system.data.dataset_defaults)
-  }, [system.data, options, curationOptions, datasetOptions])
+    if (system.data && !syntheticOptions) setSyntheticOptions(system.data.synthetic_defaults)
+  }, [system.data, options, curationOptions, datasetOptions, syntheticOptions])
 
   const latestJob = jobs.data?.[0]
   const latestExtraction = jobs.data?.find((j) => j.job_type === 'process')
@@ -131,6 +137,20 @@ export function ProjectDetailPage() {
       setActionError(errorMessage(err))
     } finally {
       setStartingDataset(false)
+    }
+  }
+
+  const startSynthetic = async () => {
+    if (!syntheticOptions) return
+    setActionError(undefined)
+    setStartingSynthetic(true)
+    try {
+      await api.generateSynthetic(projectId, syntheticOptions)
+      await refreshAll()
+    } catch (err) {
+      setActionError(errorMessage(err))
+    } finally {
+      setStartingSynthetic(false)
     }
   }
 
@@ -268,6 +288,22 @@ export function ProjectDetailPage() {
           onShow={showCurated}
         />
 
+        <SyntheticCard
+          projectId={projectId}
+          value={syntheticOptions}
+          onChange={setSyntheticOptions}
+          system={system.data}
+          llm={llm.data}
+          busy={running}
+          starting={startingSynthetic}
+          canGenerate={p.document_count > 0}
+          curated={!!curation.data?.curated}
+          refreshKey={docsRefreshKey}
+          onGenerate={startSynthetic}
+          onReviewed={() => setSyntheticKey((k) => k + 1)}
+          onError={setActionError}
+        />
+
         <DatasetCard
           projectId={projectId}
           value={datasetOptions}
@@ -278,6 +314,7 @@ export function ProjectDetailPage() {
           canBuild={p.document_count > 0}
           curated={!!curation.data?.curated}
           refreshKey={docsRefreshKey}
+          syntheticKey={syntheticKey}
           onBuild={startDataset}
           onError={setActionError}
         />

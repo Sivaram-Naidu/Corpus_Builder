@@ -45,11 +45,15 @@ class Row:
     source_file: str
     chunk: int = 0
     chunks: int = 1
+    synthetic_pair_id: str | None = None  # set for approved synthetic pairs (Phase 4)
 
     @property
     def provenance(self) -> dict[str, Any]:
-        return {"document_id": self.document_id, "source_file": self.source_file,
-                "chunk": self.chunk, "chunks": self.chunks}
+        out = {"document_id": self.document_id, "source_file": self.source_file,
+               "chunk": self.chunk, "chunks": self.chunks}
+        if self.synthetic_pair_id:
+            out["synthetic_pair_id"] = self.synthetic_pair_id
+        return out
 
 
 @dataclass
@@ -171,17 +175,43 @@ def format_document(
         result.skip("too_short")
         return
     result.detected_fields[label] = result.detected_fields.get(label, 0) + 1
+    result.rows.append(Row(_pair_to_format(instruction, extra, output, request), document_id, source_file))
+
+
+SYNTHETIC_LABEL = "synthetic pairs (approved)"
+
+
+def format_synthetic_pair(
+    pair_id: str, document_id: str | None, source_file: str, kind: str, question: str, answer: str,
+    reasoning: str | None, request: DatasetRequest, result: FormatResult,
+) -> None:
+    """An approved synthetic pair as a training row. Chain-of-thought pairs put the
+    reasoning before the final answer in the response. Rows keep their source
+    document as split group, so they land in the same split as its own rows."""
+    question, answer = question.strip(), answer.strip()
+    if kind == "cot" and reasoning and reasoning.strip():
+        answer = f"{reasoning.strip()}\n\nAnswer: {answer}"
+    if not question or not answer:
+        result.skip("empty_field")
+        return
+    if len(question) + len(answer) < request.min_chars:
+        result.skip("too_short")
+        return
+    result.detected_fields[SYNTHETIC_LABEL] = result.detected_fields.get(SYNTHETIC_LABEL, 0) + 1
+    result.rows.append(Row(_pair_to_format(question, "", answer, request), document_id or f"synthetic:{pair_id}",
+                           source_file, synthetic_pair_id=pair_id))
+
+
+def _pair_to_format(instruction: str, extra: str, output: str, request: DatasetRequest) -> dict[str, Any]:
     prompt = f"{instruction}\n\n{extra}" if extra else instruction
     if request.format == "sft_alpaca":
-        data = {"instruction": instruction, "input": extra, "output": output}
-    elif request.format == "sft_prompt_completion":
-        data = {"prompt": prompt, "completion": output}
-    else:
-        messages = [{"role": "user", "content": prompt}, {"role": "assistant", "content": output}]
-        if request.system_prompt:
-            messages.insert(0, {"role": "system", "content": request.system_prompt})
-        data = {"messages": messages}
-    result.rows.append(Row(data, document_id, source_file))
+        return {"instruction": instruction, "input": extra, "output": output}
+    if request.format == "sft_prompt_completion":
+        return {"prompt": prompt, "completion": output}
+    messages = [{"role": "user", "content": prompt}, {"role": "assistant", "content": output}]
+    if request.system_prompt:
+        messages.insert(0, {"role": "system", "content": request.system_prompt})
+    return {"messages": messages}
 
 
 def _chat_to_format(chat: list[dict[str, str]], request: DatasetRequest) -> dict[str, Any]:

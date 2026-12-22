@@ -275,6 +275,7 @@ export interface DashboardStats {
   extracted_documents: number
   total_characters: number
   generated_datasets: number
+  synthetic_pairs: number
   files_by_format: Record<string, number>
   recent_jobs: Job[]
 }
@@ -294,11 +295,15 @@ export interface SystemInfo {
     dpk_version: string | null
     hf_datasets: boolean
     hf_datasets_version: string | null
+    synthetic_data_kit: boolean
+    synthetic_data_kit_version: string | null
   }
   extraction_defaults: ExtractionOptions
   curation_defaults: CurationRequest
   dataset_defaults: DatasetRequest
   dataset_options: DatasetOptions
+  synthetic_defaults: SyntheticRequest
+  synthetic_kinds: Record<SyntheticKind, string>
 }
 
 export interface FrameworkStatus {
@@ -332,6 +337,7 @@ export interface DatasetRequest {
   format: DatasetFormat
   target: ExportTarget
   source: 'curated' | 'extracted'
+  synthetic: 'none' | 'include' | 'only'
   chunk_chars: number
   min_chars: number
   system_prompt: string | null
@@ -386,4 +392,110 @@ export interface DatasetDetail extends DatasetSummary {
   config_hash: string
   samples: Record<string, Record<string, unknown>[]>
   readme: string | null
+}
+
+// --- Phase 4: synthetic data ----------------------------------------------------
+
+export type LlmMode = 'api' | 'local'
+export type ApiProvider = 'openai' | 'groq' | 'openrouter' | 'together' | 'custom'
+
+export interface LlmSettings {
+  mode: LlmMode
+  api_provider: ApiProvider
+  api_base_url: string
+  api_model: string
+  has_api_key: boolean
+  api_key_hint: string | null
+  api_key_from_env: boolean
+  local_base_url: string
+  local_model: string
+  updated_at: string | null
+  presets: Record<ApiProvider, { label: string; base_url: string; model: string }>
+  local_defaults: { base_url: string; model: string }
+  configured: boolean
+}
+
+export type LlmSettingsUpdate = Partial<{
+  mode: LlmMode
+  api_provider: ApiProvider
+  api_base_url: string
+  api_model: string
+  api_key: string
+  local_base_url: string
+  local_model: string
+}>
+
+export interface LlmTestResult {
+  ok: boolean
+  mode: LlmMode
+  model: string
+  base_url: string
+  seconds: number | null
+  reply: string | null
+  error: string | null
+}
+
+export interface LocalModels {
+  reachable: boolean
+  base_url: string
+  models: string[]
+  error: string | null
+}
+
+export type SyntheticKind = 'qa' | 'cot'
+export type PairStatus = 'pending' | 'approved' | 'rejected'
+
+export interface SyntheticRequest {
+  kind: SyntheticKind
+  source: 'curated' | 'extracted'
+  connection: 'default' | 'api' | 'local'
+  pairs_per_document: number
+  max_documents: number
+  min_document_chars: number
+  chunk_chars: number
+  temperature: number
+  judge: boolean
+  threshold: number
+  skip_documents_with_pairs: boolean
+}
+
+export interface SyntheticPair {
+  id: string
+  project_id: string
+  job_id: string
+  document_id: string | null
+  source_file: string
+  source_title: string
+  kind: SyntheticKind
+  question: string
+  answer: string
+  reasoning: string | null
+  rating: number | null
+  status: PairStatus
+  review_note: string | null
+  edited: boolean
+  model: string
+  created_at: string
+  reviewed_at: string | null
+}
+
+export interface SyntheticSummary {
+  total: number
+  by_status: Record<PairStatus, number>
+  by_kind: Record<string, number>
+  average_rating: number | null
+  unrated: number
+  documents: number
+  last_job_id: string | null
+  last_generated_at: string | null
+}
+
+export type PairUpdate = Partial<{ status: PairStatus; question: string; answer: string; reasoning: string | null }>
+
+export interface BulkReview {
+  action: 'approve' | 'reject' | 'reset'
+  status: PairStatus | null
+  min_rating?: number | null
+  max_rating?: number | null
+  ids?: string[]
 }

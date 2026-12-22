@@ -235,7 +235,7 @@ Token counts are estimates (~{CHARS_PER_TOKEN} characters per token); the real c
 **Warnings**
 
 {warnings}
-`provenance/<split>.jsonl` maps each line of a training file to the document, source file and chunk it came from.
+`provenance/<split>.jsonl` maps each line of a training file to the document, source file and chunk it came from. Rows made from approved synthetic pairs also carry `synthetic_pair_id`.
 `dataset_report.json` has the full build configuration and statistics.
 """
     if request.target == "mlx":

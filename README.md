@@ -10,11 +10,11 @@ Automated LLM corpus builder and dataset preparation platform. CorpusForge is an
 | Exact + fuzzy dedup, quality & repetition filtering, language ID | **IBM Data Prep Kit** (isolated env), falling back to native exact dedup + word/language rules |
 | PII redaction, tokenization | IBM Data Prep Kit (deferred, see roadmap) |
 | Dataset formatting, validation, splits, export | **Hugging Face Datasets** (in-process): CPT text, SFT messages / prompt-completion / Alpaca; presets for MLX LM, TRL/Unsloth and managed APIs |
-| Synthetic QA / instruction generation | Meta Synthetic Data Kit, optional with human review (Phase 4) |
+| Synthetic QA / instruction generation | **Meta Synthetic Data Kit** (isolated env): Q&A and chain-of-thought pairs, LLM-judge scores, human review queue; any OpenAI-compatible model (cloud API by default, or local Ollama / LM Studio) |
 | Large-scale processing | DataTrove, optional (Phase 6) |
 | Fine-tuning hand-off | **MLX LM** on Apple Silicon Macs (no NVIDIA needed) or **Unsloth** on NVIDIA GPUs, local or cloud (Phase 7). Training runs outside CorpusForge |
 
-> **Status: Phase 3 of the framework upgrade complete.** Docling (Phase 1) and IBM Data Prep Kit (Phase 2) run in isolated environments; Hugging Face Datasets (Phase 3) runs in-process. All 9 input formats are extracted, cleaned, deduplicated and quality-filtered with every verdict and its reason recorded, then turned into validated, split training datasets with a README of training commands for the chosen trainer. The Integrations page reports every framework's real status. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the assessment and the [roadmap](#roadmap).
+> **Status: Phase 4 of the framework upgrade complete.** Docling (Phase 1), IBM Data Prep Kit (Phase 2) and Meta Synthetic Data Kit (Phase 4) run in isolated environments; Hugging Face Datasets (Phase 3) runs in-process. All 9 input formats are extracted, cleaned, deduplicated and quality-filtered with every verdict and its reason recorded, then turned into validated, split training datasets with a README of training commands for the chosen trainer. Optionally, a language model writes Q&A pairs from the cleaned documents; a person approves them before they can enter a dataset. The Integrations page reports every framework's real status. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the assessment and the [roadmap](#roadmap).
 
 ---
 
@@ -56,6 +56,18 @@ python scripts/setup_engine.py dpk --prefetch-models   # ~0.7 GB env + 1 MB of m
 
 This installs `data-prep-toolkit-transforms` 1.1.8 (exact dedup, fuzzy dedup, doc quality, Gopher repetition, language ID, filter) in `backend/engines/dpk/.venv`. `--prefetch-models` downloads the fastText `lid.176.ftz` language-ID model (0.9 MB, checksum-verified) and the NLTK `punkt_tab` tokenizer into `backend/engines/dpk/`, so curation runs offline. Without the engine, curation uses the native engine (exact dedup plus word-count and language rules) and records which steps it skipped.
 
+### Synthetic Data Kit engine (optional, for synthetic Q&A)
+
+```bash
+cd backend
+python scripts/setup_engine.py sdk   # ~150 MB env, no models
+```
+
+This installs `synthetic-data-kit` 0.0.5 in `backend/engines/sdk/.venv`. The kit runs no model itself; it calls the model chosen in **Settings → Language model**:
+
+- **Cloud API (default):** OpenAI, Groq, OpenRouter, Together or any OpenAI-compatible URL, plus an API key. The key is stored only in the local database (in the git-ignored data folder), is never returned by the API, and can instead come from `CORPUSFORGE_LLM_API_KEY`. Document text is sent to the provider.
+- **Local model:** [Ollama](https://ollama.com) (`ollama pull qwen2.5:3b`, ~2 GB) or LM Studio. Free and private. On a laptop CPU expect about 1–2 minutes per document; small models write good simple pairs but are unreliable judges, so review rejected pairs too.
+
 ### Frontend (React + Vite)
 
 ```bash
@@ -75,7 +87,7 @@ backend/.venv/Scripts/python -m pytest      # Windows
 backend/.venv/bin/python -m pytest          # macOS / Linux
 ```
 
-Tests generate their own sample files (PDF, DOCX, XLSX, HTML, ...) and run against an isolated temporary data directory. Tests marked `docling` and `dpk` run the real engines and are skipped when those aren't installed. Use `-m "not docling and not dpk"` for a fast run. `tests/test_curation.py::test_real_dpk_acceptance_demo` is the workflow in `corpusforge_workflow_demo.md`; `tests/test_datasets.py` covers dataset building and each export layout.
+Tests generate their own sample files (PDF, DOCX, XLSX, HTML, ...) and run against an isolated temporary data directory. Tests marked `docling`, `dpk` and `sdk` run the real engines and are skipped when those aren't installed (the `sdk` tests talk to a small fake OpenAI-compatible server, so they need no model or network). Use `-m "not docling and not dpk and not sdk"` for a fast run. `tests/test_curation.py::test_real_dpk_acceptance_demo` is the workflow in `corpusforge_workflow_demo.md`; `tests/test_datasets.py` covers dataset building and each export layout. `tests/test_synthetic.py` covers model settings, generation, judging, review and approved pairs in datasets.
 
 ---
 
@@ -105,7 +117,7 @@ backend/scripts/           setup_engine.py
 tests/                     pytest suite + sample-file generators
 ```
 
-### Data flow (Phases 1–3)
+### Data flow (Phases 1–4)
 
 ```
 Upload ──► validate (extension, declared MIME, magic bytes, ZIP inspection, size)
@@ -128,6 +140,12 @@ POST /datasets ──► Job over the kept documents (or all extracted ones, if 
            train/validation/test split by source document (no leakage), length stats
        ──► Export: folder laid out for the trainer + README with commands + provenance
            files mapping every row to its document, and a zip for download
+POST /synthetic ──► Job over the kept documents (longest first, capped)   [optional]
+       ──► Generation (Meta Synthetic Data Kit): Q&A or chain-of-thought pairs per document
+           from a cloud API or a local model; a one-call check fails fast on a bad key/URL
+       ──► LLM judge (the kit's curate prompt): 1-10 per pair; below threshold → rejected
+       ──► Review queue: approve / edit / reject / bulk-approve by score; only approved
+           pairs can be added to a dataset (they follow their document into its split)
 ```
 
 Curation replaces the previous verdicts only when the whole run succeeds. Re-extracting a file drops its verdicts (its documents show as "not curated" until curation runs again).
@@ -196,7 +214,7 @@ Document IDs are deterministic (`source file + extractor + sequence`), so re-run
 
 ---
 
-## API (Phases 1–3)
+## API (Phases 1–4)
 
 | Method | Path | Description |
 |---|---|---|
@@ -221,7 +239,16 @@ Document IDs are deterministic (`source file + extractor + sequence`), so re-run
 | `GET` | `/api/system/info` | Supported formats, limits, optional capabilities, default options |
 | `GET` | `/api/integrations` | Every framework: installed?, version, execution mode, stages, integration phase |
 
-Synthetic data, DPO and evaluation datasets arrive with Phases 4–5.
+| `GET` / `PUT` | `/api/settings/llm` | Model connection: `mode` (`api`/`local`), provider, URL, model; `api_key` is write-only (`""` clears it) |
+| `POST` | `/api/settings/llm/test` | One tiny chat request to the saved API or local model |
+| `GET` | `/api/settings/llm/local-models` | Models the local server (Ollama / LM Studio) has |
+| `POST` | `/api/projects/{id}/synthetic` | Start generation. Body: `{kind: qa/cot, source, connection: default/api/local, pairs_per_document, max_documents, min_document_chars, chunk_chars, temperature, judge, threshold, skip_documents_with_pairs}` |
+| `GET` | `/api/projects/{id}/synthetic/summary` | Pairs by status and kind, average judge score |
+| `GET` | `/api/projects/{id}/synthetic/pairs` | Review queue (`status`, `kind`, `q`, `min_rating`, `offset`, `limit`) |
+| `PATCH` / `DELETE` | `/api/synthetic/pairs/{id}` | Approve / reject / restore (`status`) or edit question, answer, reasoning |
+| `POST` | `/api/projects/{id}/synthetic/review` | Bulk: `{action: approve/reject/reset, status, min_rating, max_rating, ids}` |
+
+Dataset builds take `synthetic: none/include/only` to add approved pairs (instruction-tuning formats). DPO and evaluation datasets arrive with Phase 5.
 
 ---
 
@@ -242,6 +269,8 @@ Environment variables (or `backend/.env`), all prefixed with `CORPUSFORGE_`:
 | `CORPUSFORGE_DOCLING_TIMEOUT_SECONDS` | 3600 | Time limit for one Docling batch |
 | `CORPUSFORGE_DOCLING_NUM_THREADS` | 4 | CPU threads for Docling models |
 | `CORPUSFORGE_DPK_TIMEOUT_SECONDS` | 3600 | Time limit for one IBM Data Prep Kit curation run |
+| `CORPUSFORGE_SDK_TIMEOUT_SECONDS` | 21600 | Time limit for one synthetic-generation run (local CPU models are slow) |
+| `CORPUSFORGE_LLM_API_KEY` | unset | API key for synthetic generation; overrides the key saved in Settings |
 | `CORPUSFORGE_SYNC_JOBS` | false | Run jobs inline (tests/debugging) |
 | `CORPUSFORGE_CORS_ORIGINS` | `["http://localhost:5173", ...]` | JSON list |
 | `CORPUSFORGE_LOG_LEVEL` | INFO | Logging level |
@@ -266,7 +295,7 @@ Jobs are persisted in SQLite, and the executor only receives a job ID. The defau
 
 ## Hardware
 
-CorpusForge itself needs **no GPU**: extraction, cleaning, dedup, filtering and dataset export all run on a CPU (Windows, macOS including Apple Silicon, or Linux). Training the model happens outside the tool, on whichever route suits you:
+CorpusForge itself needs **no GPU**: extraction, cleaning, dedup, filtering and dataset export all run on a CPU, and optional synthetic generation uses a cloud API or a small local model (Ollama runs on a CPU, or on the GPU of an Apple Silicon Mac) (Windows, macOS including Apple Silicon, or Linux). Training the model happens outside the tool, on whichever route suits you:
 
 | Route | Hardware | Typical use |
 |---|---|---|
@@ -287,8 +316,8 @@ Updated for the framework-orchestration architecture (see [docs/ARCHITECTURE.md]
 | 1 | Inspect & re-architect; adapter layer; **Docling** integration; end-to-end ingestion | ✅ Done |
 | 2 | **IBM Data Prep Kit** (exact + fuzzy dedup, doc quality, repetition, language ID, rule filter) + custom normalization/cleaning with before/after view | ✅ Done (PII redaction deferred, see ARCHITECTURE.md) |
 | 3 | **Hugging Face Datasets**: CPT and SFT (Alpaca, messages, prompt/completion) formatting, validation, splits, JSONL/Parquet export, with presets for MLX LM (Mac), Unsloth/TRL (NVIDIA) and managed fine-tuning APIs | ✅ Done |
-| 4 | **Meta Synthetic Data Kit**: optional QA/instruction generation with a human review queue | Next |
-| 5 | DPO (real preference sources only) and evaluation datasets | |
+| 4 | **Meta Synthetic Data Kit**: optional QA/instruction generation with a human review queue | ✅ Done |
+| 5 | DPO (real preference sources only) and evaluation datasets | Next |
 | 6 | **DataTrove** as an optional large-scale engine | |
 | 7 | Training hand-off: **MLX LM** configs for Apple Silicon Macs and **Unsloth** configs for NVIDIA GPUs (local or cloud); fuse/convert steps to run the result in Ollama / LM Studio | |
 | 8 | Quality dashboard, processing report download, hardening, docs | |

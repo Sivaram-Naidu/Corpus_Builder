@@ -25,12 +25,15 @@ interface Props {
   canBuild: boolean
   curated: boolean
   refreshKey: number
+  /** Bumped when synthetic pairs are reviewed, to refresh the approved count. */
+  syntheticKey?: number
   onBuild: () => void
   onError: (message: string) => void
 }
 
-export function DatasetCard({ projectId, value, onChange, system, busy, starting, canBuild, curated, refreshKey, onBuild, onError }: Props) {
+export function DatasetCard({ projectId, value, onChange, system, busy, starting, canBuild, curated, refreshKey, syntheticKey, onBuild, onError }: Props) {
   const datasets = useApi(() => api.listDatasets(projectId), [projectId, refreshKey])
+  const synthetic = useApi(() => api.syntheticSummary(projectId), [projectId, refreshKey, syntheticKey])
   const [previewId, setPreviewId] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<string | null>(null)
   const options = system?.dataset_options
@@ -40,8 +43,12 @@ export function DatasetCard({ projectId, value, onChange, system, busy, starting
   const setTarget = (target: ExportTarget) => {
     if (!value || !options) return
     const allowed = options.target_formats[target]
-    onChange({ ...value, target, format: allowed.includes(value.format) ? value.format : allowed[0] })
+    const format = allowed.includes(value.format) ? value.format : allowed[0]
+    onChange({ ...value, target, format, synthetic: format === 'cpt_text' ? 'none' : value.synthetic })
   }
+  const setFormat = (format: DatasetFormat) =>
+    value && onChange({ ...value, format, synthetic: format === 'cpt_text' ? 'none' : value.synthetic })
+  const approved = synthetic.data?.by_status.approved ?? 0
 
   const remove = async (ds: DatasetSummary) => {
     if (!window.confirm(`Delete dataset "${ds.name}" and its files?`)) return
@@ -99,7 +106,7 @@ export function DatasetCard({ projectId, value, onChange, system, busy, starting
             <div>
               <label className="mb-1 block text-sm font-medium text-slate-700" htmlFor="ds-format">Format</label>
               <select id="ds-format" className={inputClass} value={value.format}
-                onChange={(e) => set('format', e.target.value as DatasetFormat)}>
+                onChange={(e) => setFormat(e.target.value as DatasetFormat)}>
                 {options.target_formats[value.target].map((f) => (
                   <option key={f} value={f}>{options.formats[f]}</option>
                 ))}
@@ -111,6 +118,23 @@ export function DatasetCard({ projectId, value, onChange, system, busy, starting
               </p>
             </div>
 
+            {sft && (
+              <div>
+                <label className="mb-1 block text-sm font-medium text-slate-700" htmlFor="ds-synthetic">Synthetic pairs</label>
+                <select id="ds-synthetic" className={inputClass} value={value.synthetic}
+                  onFocus={() => void synthetic.reload()}
+                  onChange={(e) => set('synthetic', e.target.value as DatasetRequest['synthetic'])}>
+                  <option value="none">Leave out</option>
+                  <option value="include">Add approved pairs ({formatNumber(approved)})</option>
+                  <option value="only">Approved pairs only ({formatNumber(approved)})</option>
+                </select>
+                <p className={cx('mt-1 text-xs', value.synthetic !== 'none' && approved === 0 ? 'text-amber-700' : 'text-slate-500')}>
+                  {value.synthetic !== 'none' && approved === 0
+                    ? 'No approved pairs yet: approve some in Synthetic Q&A above.'
+                    : 'Pairs approved in the Synthetic Q&A review queue. They follow their source document into the same split.'}
+                </p>
+              </div>
+            )}
             {value.format === 'cpt_text' && (
               <div>
                 <label className="mb-1 block text-sm font-medium text-slate-700">Max characters per row</label>

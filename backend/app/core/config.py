@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     # IBM Data Prep Kit engine (Phase 2). Models live inside the engine folder and
     # are fetched by `scripts/setup_engine.py dpk --prefetch-models`.
     dpk_timeout_seconds: int = 3600  # whole curation run in the DPK worker
+    sdk_timeout_seconds: int = 6 * 3600  # whole synthetic-generation run (local CPU models are slow)
+    llm_api_key: str | None = None  # CORPUSFORGE_LLM_API_KEY: overrides the key saved in Settings
+    llm_request_timeout_seconds: float = 300.0  # one model call
 
     # Background jobs
     worker_threads: int = 2

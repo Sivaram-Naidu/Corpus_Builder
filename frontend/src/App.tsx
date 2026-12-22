@@ -5,6 +5,7 @@ import { DashboardPage } from './pages/DashboardPage'
 import { IntegrationsPage } from './pages/IntegrationsPage'
 import { NewProjectPage } from './pages/NewProjectPage'
 import { ProjectDetailPage } from './pages/ProjectDetailPage'
+import { SettingsPage } from './pages/SettingsPage'
 
 /** Remount per project so no state (pending uploads, filters) carries across projects. */
 function KeyedProjectDetail() {
@@ -22,6 +23,7 @@ export default function App() {
         <Route path="projects/new" element={<NewProjectPage />} />
         <Route path="projects/:projectId" element={<KeyedProjectDetail />} />
         <Route path="integrations" element={<IntegrationsPage />} />
+        <Route path="settings" element={<SettingsPage />} />
         <Route
           path="*"
           element={

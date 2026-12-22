@@ -23,11 +23,11 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.enums import JobStatus, StageStatus
 from app.core.exceptions import CorpusForgeError, ValidationFailed
-from app.models import DatasetExport, Document, DocumentCuration, Job, Project, SourceFile
+from app.models import DatasetExport, Document, DocumentCuration, Job, Project, SourceFile, SyntheticPair
 from app.schemas.dataset import FORMAT_LABELS, DatasetRequest
 from app.services.curation.runner import _RecordReader
 from app.services.datasets.building import split_rows, validate_and_export, zip_folder
-from app.services.datasets.formatting import SKIP_LABELS, FormatResult, format_document
+from app.services.datasets.formatting import SKIP_LABELS, FormatResult, format_document, format_synthetic_pair
 from app.services.pipeline.runner import commit_new_job, ensure_no_active_job, serialized_job_creation
 from app.services.pipeline.tracker import JobTracker, build_stages
 from app.services.storage import StorageBackend, get_storage
@@ -52,10 +52,31 @@ def _applied_curation_job(db: Session, project_id: str) -> str | None:
     return db.scalar(select(DocumentCuration.job_id).where(DocumentCuration.project_id == project_id).limit(1))
 
 
+def _approved_pairs(db: Session, project_id: str) -> int:
+    return db.scalar(select(func.count()).select_from(SyntheticPair).where(
+        SyntheticPair.project_id == project_id, SyntheticPair.status == "approved")) or 0
+
+
+def _source_label(request: DatasetRequest) -> str:
+    docs = ("documents kept by curation (cleaned)" if request.source == "curated"
+            else "all extracted documents (not curated)")
+    if request.synthetic == "only":
+        return "approved synthetic pairs only"
+    if request.synthetic == "include":
+        return f"{docs}, plus approved synthetic pairs"
+    return docs
+
+
 @serialized_job_creation
 def create_dataset_job(db: Session, project: Project, request: DatasetRequest) -> Job:
     ensure_no_active_job(db, project.id)
-    if request.source == "curated":
+    pairs = _approved_pairs(db, project.id) if request.synthetic != "none" else 0
+    if request.synthetic != "none" and not pairs:
+        raise ValidationFailed("No approved synthetic pairs yet. Generate pairs and approve some in the review "
+                               "queue, or leave synthetic pairs out.")
+    if request.synthetic == "only":
+        count = 0
+    elif request.source == "curated":
         count = db.scalar(select(func.count()).select_from(DocumentCuration).where(
             DocumentCuration.project_id == project.id, DocumentCuration.status == "kept"))
         if not count:
@@ -71,6 +92,7 @@ def create_dataset_job(db: Session, project: Project, request: DatasetRequest) -
     config = {
         "dataset": request.model_dump(mode="json"),
         "document_count": count,
+        "synthetic_pairs": pairs,
         "curation_job_id": _applied_curation_job(db, project.id) if request.source == "curated" else None,
         "engines": {"datasets": datasets.__version__},
     }
@@ -83,7 +105,10 @@ def create_dataset_job(db: Session, project: Project, request: DatasetRequest) -
         stages=build_stages(DATASET_STAGES),
         result={},
         app_version=settings.app_version,
-        message=f"Queued dataset '{request.name}' from {count} document(s).",
+        message=f"Queued dataset '{request.name}' from "
+        + (f"{count} document(s)" if request.synthetic != "only" else "")
+        + (" and " if request.synthetic == "include" else "")
+        + (f"{pairs} approved synthetic pair(s)" if pairs else "") + ".",
     )
     commit_new_job(db, job)
     get_job_queue().submit(run_dataset_job, job.id)
@@ -149,8 +174,8 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
 
     # --- Transformation ------------------------------------------------------
     tracker.start_stage("transformation", f"Formatting documents as {FORMAT_LABELS[request.format]}")
-    rows = _source_rows(db, job.project_id, request.source)
-    if not rows:
+    rows = _source_rows(db, job.project_id, request.source) if request.synthetic != "only" else []
+    if not rows and request.synthetic == "none":
         raise ValidationFailed("There are no documents to build from (they may have been re-extracted or re-curated).")
     result = FormatResult()
     with ExitStack() as stack:
@@ -160,6 +185,16 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
                 tracker.progress(0.6 * index / len(rows), f"Formatting document {index + 1} of {len(rows)}")
             record = reader.read(key, offset, length)
             format_document(doc_id, filename, record.content, record.metadata, request, result)
+    synthetic_rows = 0
+    if request.synthetic != "none":
+        tracker.progress(0.6, "Adding approved synthetic pairs")
+        before = len(result.rows)
+        for pair in db.scalars(select(SyntheticPair).where(
+                SyntheticPair.project_id == job.project_id, SyntheticPair.status == "approved")
+                .order_by(SyntheticPair.created_at, SyntheticPair.id)):
+            format_synthetic_pair(pair.id, pair.document_id, pair.source_file or "synthetic", pair.kind,
+                                  pair.question, pair.answer, pair.reasoning, request, result)
+        synthetic_rows = len(result.rows) - before
 
     if request.dedupe_rows:
         seen: set[str] = set()
@@ -175,13 +210,16 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
 
     if not result.rows:
         raise ValidationFailed(
-            f"No training rows could be made from {len(rows)} document(s): {_skip_summary(result.skipped)}."
+            f"No training rows could be made from {len(rows)} document(s)"
+            + (" and the approved synthetic pairs" if request.synthetic != "none" else "")
+            + f": {_skip_summary(result.skipped)}."
             + (" For instruction tuning, upload CSV/XLSX or JSON/JSONL with prompt and response columns "
                "(or set the field names)." if request.format != "cpt_text" else "")
         )
     transform_stats = {
         "documents": len(rows),
         "rows": len(result.rows),
+        "synthetic_rows": synthetic_rows,
         "skipped": result.skipped,
         "detected_fields": result.detected_fields,
         "framework": "Hugging Face Datasets",
@@ -189,6 +227,7 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
     tracker.finish_stage(
         "transformation", StageStatus.COMPLETED,
         f"Made {len(result.rows)} row(s) from {len(rows)} document(s)"
+        + (f" (incl. {synthetic_rows} synthetic)" if synthetic_rows else "")
         + (f"; skipped: {_skip_summary(result.skipped)}" if result.skipped else ""),
         transform_stats,
     )
@@ -203,8 +242,7 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
         "dataset_id": dataset_id,
         "project_name": project.name if project else "",
         "source": request.source,
-        "source_label": "documents kept by curation (cleaned)" if request.source == "curated"
-        else "all extracted documents (not curated)",
+        "source_label": _source_label(request),
         "curation_job_id": job.config.get("curation_job_id"),
         "build_job_id": job.id,
         "config_hash": job.config_hash,
@@ -245,7 +283,8 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
             report={"warnings": output.warnings, "skipped": result.skipped,
                     "detected_fields": result.detected_fields, "split_level": splits.level,
                     "files": [rel.as_posix() for rel in output.files], "zip_name": f"{slug}.zip",
-                    "curation_job_id": job.config.get("curation_job_id")},
+                    "curation_job_id": job.config.get("curation_job_id"),
+                    "synthetic": request.synthetic, "synthetic_rows": synthetic_rows},
             samples=output.samples, storage_prefix=prefix,
         ))
         db.commit()

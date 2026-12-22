@@ -62,6 +62,11 @@ class DatasetRequest(BaseModel):
         description="curated: documents kept by the latest curation run (cleaned). "
         "extracted: every extracted document, uncleaned (no curation needed).",
     )
+    synthetic: Literal["none", "include", "only"] = Field(
+        default="none",
+        description="Approved synthetic pairs (Phase 4): leave out, add to the documents' rows, "
+        "or build from them alone. Instruction-tuning formats only.",
+    )
     chunk_chars: int = Field(
         default=6000, ge=500, le=200_000,
         description="CPT: split longer documents at paragraph boundaries (~4 characters per token).",
@@ -95,6 +100,9 @@ class DatasetRequest(BaseModel):
                 f"{TARGET_LABELS[self.target]} does not read the '{FORMAT_LABELS[self.format]}' format. "
                 f"Use one of: {allowed}."
             )
+        if self.synthetic != "none" and self.format == "cpt_text":
+            raise ValueError("Synthetic pairs are instruction-tuning data: choose an instruction-tuning format, "
+                             "or leave synthetic pairs out.")
         if self.validation_fraction + self.test_fraction > 0.6:
             raise ValueError("Validation and test together may use at most 60% of the rows.")
         return self

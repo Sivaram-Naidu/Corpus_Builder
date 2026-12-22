@@ -17,6 +17,7 @@ from app.integrations.docling_adapter import get_docling_adapter
 from app.integrations.dpk_adapter import get_dpk_adapter
 from app.integrations.environments import IsolatedEnvironment
 from app.integrations.hf_datasets_adapter import hf_datasets_status
+from app.integrations.sdk_adapter import get_sdk_adapter
 
 
 @dataclass(frozen=True)
@@ -33,18 +34,6 @@ class PlannedFramework:
 
 
 PLANNED: tuple[PlannedFramework, ...] = (
-    PlannedFramework(
-        name="synthetic_data_kit",
-        display_name="Meta Synthetic Data Kit",
-        package="synthetic-data-kit",
-        stages=("synthetic_generation",),
-        phase="Phase 4",
-        docs_url="https://github.com/meta-llama/synthetic-data-kit",
-        install_hint="python scripts/setup_engine.py synthetic-data-kit",
-        env_name="synthetic-data-kit",
-        note="CLI-driven (ingest/create/curate/save-as); needs an LLM endpoint "
-        "(vLLM or an OpenAI-compatible API such as a local server).",
-    ),
     PlannedFramework(
         name="datatrove",
         display_name="DataTrove",
@@ -135,6 +124,7 @@ def all_framework_statuses(refresh: bool = False) -> list[FrameworkStatus]:
         native_parsers_status(),
         get_dpk_adapter().status(refresh=refresh),
         hf_datasets_status(),
+        get_sdk_adapter().status(refresh=refresh),
     ]
     statuses.extend(_cached_planned(refresh))
     return statuses

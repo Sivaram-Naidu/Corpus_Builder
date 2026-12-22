@@ -1,5 +1,5 @@
 import { NavLink, Outlet } from 'react-router-dom'
-import { Blocks, FolderOpen, FolderPlus, Layers, LayoutDashboard } from 'lucide-react'
+import { Blocks, FolderOpen, FolderPlus, Layers, LayoutDashboard, Settings } from 'lucide-react'
 import { cx } from './ui'
 
 const NAV = [
@@ -7,6 +7,7 @@ const NAV = [
   { to: '/projects', label: 'Projects', icon: FolderOpen, end: true },
   { to: '/projects/new', label: 'New Project', icon: FolderPlus, end: true },
   { to: '/integrations', label: 'Integrations', icon: Blocks, end: true },
+  { to: '/settings', label: 'Settings', icon: Settings, end: true },
 ]
 
 export function Layout() {
@@ -41,7 +42,7 @@ export function Layout() {
           ))}
         </nav>
         <div className="border-t border-slate-100 px-5 py-4 text-[11px] leading-relaxed text-slate-400">
-          Phase 3 · Docling · IBM DPK · HF Datasets
+          Phase 4 · Docling · IBM DPK · HF Datasets · Synthetic Data Kit
         </div>
       </aside>
 

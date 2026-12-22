@@ -265,3 +265,59 @@ Two independent reviews (backend, frontend) of Phases 1–2. Fixed, each with a 
 - Exact token counts: these need the target model's tokenizer, which comes with the Phase 7 training hand-off.
 - Pushing to the Hugging Face Hub.
 - DPO and evaluation datasets (Phase 5).
+
+---
+
+## Phase 4: Meta Synthetic Data Kit (implemented, Dec 2026)
+
+**Installed** `synthetic-data-kit==0.0.5` (the latest stable; 0.1.0a1 is an alpha) in an isolated `sdk` environment (`python scripts/setup_engine.py sdk`, 15 s). It is pure Python (openai, pyyaml, rich, pdfminer, docx/pptx parsers, flask for its own UI) and installed cleanly on Windows / Python 3.12.
+
+**Model connection** (Settings → Language model, table `llm_settings`). The kit's `api-endpoint` provider is used for both modes, because every option speaks the OpenAI chat-completions API; its `vllm` provider is not used, since vLLM needs Linux and an NVIDIA GPU.
+
+| Mode | Default | Notes |
+|---|---|---|
+| Cloud API (**default**, per the user) | OpenAI `gpt-4o-mini`; presets for Groq, OpenRouter, Together, custom | https required for remote URLs; credentials in URLs refused. The key is write-only (the API returns only the last 4 characters), stored in the local DB, can come from `CORPUSFORGE_LLM_API_KEY`, and reaches the worker only through the `API_ENDPOINT_KEY` environment variable (the kit's convention), never in the request file or job config. Switching provider clears the key. A queued job only sends the key to the URL it was queued with. |
+| Local | Ollama `http://127.0.0.1:11434/v1`, `qwen2.5:3b` | Ollama 0.40.25 for Windows installed (publisher signature checked) and `qwen2.5:3b` (1.9 GB) pulled on this laptop. Requests go one at a time (batch size 1): a CPU server answers one request at a time, so a batch only queues requests until they time out. |
+
+**Flow:** `POST /api/projects/{id}/synthetic` starts a `synthetic` job with stages synthetic_generation → synthetic_judging.
+- **Documents:** kept-by-curation (or all extracted) documents above a minimum length, longest first, up to `max_documents`. By default, documents that already have pairs are skipped.
+- **Hand-off:** documents go to `workers/sdk_worker.py` as JSONL of cleaned text.
+- **Worker:** writes a kit config with the connection, generation settings and prompts. It sends one test request first, so a bad URL, key or model fails in seconds. Then per document it runs `QAGenerator.generate_qa_pairs` or `COTGenerator.generate_cot_examples`, and optionally the judge. It reports progress per document.
+- **Storage:** pairs are stored as `SyntheticPair` rows (`pending`). Pairs the judge scored below the threshold start as `rejected` with the score as the note, and stay restorable. A question the same document already has is skipped.
+
+**Deviations from the kit's defaults, and why:**
+- **Prompts:** the kit's QA and CoT prompts ask for "pairs" without saying how many (the generators pass `num_pairs`/`num_examples`, but the templates don't use them). Small models then return anything from 1 to 30 pairs. The prompts keep the kit's wording and add the count plus "the question must make sense without the text".
+- **Judge:** the kit's `curate` keeps only pairs above the threshold, and its `rate_qa_pairs` can't map scores back to pairs. The worker uses the kit's `qa_rating` prompt and `parse_ratings` directly, matching scores to pairs by question text (or by position when the count matches), so every pair keeps its score for the reviewer.
+- **Errors:** the kit catches request errors inside its batch loops and carries on silently, which would turn a revoked key into "0 pairs". The worker wraps the kit's client to count failed calls and report the last error for each document. A run fails only when no document produced pairs and there were errors.
+- **Summary call:** the kit's summary call is skipped. The default prompts don't use it, and it costs one model call per document.
+
+**Review and datasets:**
+- **Review queue:** filter by status, search; approve, reject, restore, edit (edits are marked) or delete; bulk-approve pending pairs at or above a score, or reject those below the threshold.
+- **In datasets:** dataset builds take `synthetic: none | include | only`, for instruction-tuning formats only.
+  - Approved pairs become rows in the chosen format; a CoT pair's response is the reasoning, then "Answer: …".
+  - Their provenance carries `synthetic_pair_id`, and they keep their source document as their split group, so they never land in a different split from that document's own rows.
+- **Re-extraction:** pairs survive re-extraction. The document link is cleared (`ON DELETE SET NULL`), but the source file, title and review state are kept.
+
+**Verified:**
+- **Tests:** `tests/test_synthetic.py` (9 tests; 3 run the real kit against a fake OpenAI-compatible server) covers:
+  - settings, key handling and URL rules
+  - the connection test
+  - generation with judge thresholds and the count in the prompt
+  - review and bulk review
+  - CoT in prompt/completion form
+  - the API key reaching only the API, and never being stored in the job
+  - a rejecting model failing clearly
+  - pairs surviving re-extraction, and synthetic-only and mixed datasets
+- **Live:** a run with the real local model in the browser.
+  - **Generation:** 2 AWS text documents gave 6 pairs in 98 s on the CPU (5 model calls, 0 failed). All 6 answers were correct.
+  - **Judge:** the 3B judge scored 3 correct S3 pairs 1–3. That is why rejected pairs stay visible and restorable, and why the UI says small local models are unreliable judges.
+  - **Review and build:** restore, edit and bulk approve worked, and an MLX chat dataset was built from the approved pairs.
+  - **Clean:** no console errors, no overflow at phone width.
+- **Suite:** 92 tests pass in total.
+
+**Not in Phase 4:**
+- **Cancelling a running generation:** there is no job-cancel mechanism yet. A long local run holds the project's job slot until it ends; `max_documents` bounds it.
+- **Partial results after a crash:** pairs are stored when the run finishes, so a crash mid-run loses that run's pairs.
+- **The kit's own ingest/save-as stages:** not used, because CorpusForge already extracts, and the export is Phase 3's.
+- **VQA:** not used.
+- **Multi-turn generation:** not used.

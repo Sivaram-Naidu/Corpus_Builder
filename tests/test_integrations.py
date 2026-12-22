@@ -70,7 +70,10 @@ def test_registry_lists_planned_frameworks_without_claiming_integration() -> Non
     # Phase 3: Hugging Face Datasets runs in-process and is integrated.
     hf = statuses["hf_datasets"]
     assert hf.integrated and hf.available and hf.mode == "in-process"
-    for name in ("synthetic_data_kit", "datatrove", "unsloth"):
+    # Phase 4: the Synthetic Data Kit is integrated; in the test env it is not installed and says so.
+    sdk = statuses["synthetic_data_kit"]
+    assert sdk.integrated and not sdk.available and sdk.mode == "not-installed" and sdk.install_hint
+    for name in ("datatrove", "unsloth"):
         assert statuses[name].integrated is False
         assert statuses[name].phase
 

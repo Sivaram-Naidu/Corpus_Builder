@@ -9,6 +9,7 @@ from app.schemas.dataset import DatasetRequest
 from app.schemas.dataset_out import DatasetOptions
 from app.schemas.job import JobOut
 from app.schemas.pipeline import ExtractionOptions
+from app.schemas.synthetic import SyntheticRequest
 
 
 class DashboardStats(BaseModel):
@@ -19,6 +20,7 @@ class DashboardStats(BaseModel):
     extracted_documents: int
     total_characters: int
     generated_datasets: int
+    synthetic_pairs: int = 0
     files_by_format: dict[str, int]
     recent_jobs: list[JobOut]
 
@@ -37,6 +39,8 @@ class Capabilities(BaseModel):
     dpk_version: str | None = None
     hf_datasets: bool = False
     hf_datasets_version: str | None = None
+    synthetic_data_kit: bool = False
+    synthetic_data_kit_version: str | None = None
 
 
 class FrameworkStatusOut(BaseModel):
@@ -65,3 +69,5 @@ class SystemInfo(BaseModel):
     curation_defaults: CurationRequest
     dataset_defaults: DatasetRequest
     dataset_options: DatasetOptions
+    synthetic_defaults: SyntheticRequest
+    synthetic_kinds: dict[str, str]

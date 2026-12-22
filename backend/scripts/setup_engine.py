@@ -77,6 +77,10 @@ ENGINES = {
         "description": "IBM Data Prep Kit dedup, quality, language ID and filtering (Phase 2)",
         "prefetch": prefetch_dpk,
     },
+    "sdk": {
+        "description": "Meta Synthetic Data Kit QA generation and LLM-judge curation (Phase 4)",
+        "prefetch": None,
+    },
 }
 
 
@@ -100,7 +104,7 @@ def setup(name: str, prefetch: bool) -> None:
         run([str(py), "-m", "pip", "install", "--upgrade", "pip"])
         run([str(py), "-m", "pip", "install", "-r", str(requirements)])
 
-    if prefetch:
+    if prefetch and ENGINES[name]["prefetch"]:
         ENGINES[name]["prefetch"](py)  # type: ignore[operator]
     print(f"\nEngine '{name}' ready: {py}")
 

@@ -1,4 +1,5 @@
 import type {
+  BulkReview,
   CurationRequest,
   CurationStatus,
   CurationSummary,
@@ -10,11 +11,21 @@ import type {
   DocumentSummary,
   FrameworkStatus,
   Job,
+  LlmSettings,
+  LlmSettingsUpdate,
+  LlmTestResult,
+  LocalModels,
+  PairStatus,
+  PairUpdate,
   Paginated,
   ProcessRequest,
   Project,
   ProjectCreate,
   SourceFile,
+  SyntheticKind,
+  SyntheticPair,
+  SyntheticRequest,
+  SyntheticSummary,
   SystemInfo,
   UploadResponse,
 } from '../types'
@@ -36,7 +47,8 @@ function formatDetail(detail: unknown): string {
     return detail
       .map((err: { loc?: unknown[]; msg?: string }) => {
         const loc = (err.loc ?? []).filter((p) => p !== 'body').join('.')
-        return loc ? `${loc}: ${err.msg}` : (err.msg ?? 'Invalid request')
+        const msg = (err.msg ?? 'Invalid request').replace(/^Value error, /, '')
+        return loc ? `${loc}: ${msg}` : msg
       })
       .join('; ')
   }
@@ -140,6 +152,26 @@ export const api = {
   getDataset: (id: string) => request<DatasetDetail>(`/datasets/${id}`),
   deleteDataset: (id: string) => request<void>(`/datasets/${id}`, { method: 'DELETE' }),
   datasetDownloadUrl: (id: string) => `${BASE}/datasets/${id}/download`,
+
+  llmSettings: () => request<LlmSettings>('/settings/llm'),
+  updateLlmSettings: (body: LlmSettingsUpdate) =>
+    request<LlmSettings>('/settings/llm', { method: 'PUT', body: JSON.stringify(body) }),
+  testLlm: (mode?: 'api' | 'local') =>
+    request<LlmTestResult>('/settings/llm/test', { method: 'POST', body: JSON.stringify(mode ? { mode } : {}) }),
+  localModels: () => request<LocalModels>('/settings/llm/local-models'),
+
+  generateSynthetic: (projectId: string, body: SyntheticRequest) =>
+    request<Job>(`/projects/${projectId}/synthetic`, { method: 'POST', body: JSON.stringify(body) }),
+  syntheticSummary: (projectId: string) => request<SyntheticSummary>(`/projects/${projectId}/synthetic/summary`),
+  listPairs: (
+    projectId: string,
+    params: { status?: PairStatus; kind?: SyntheticKind; q?: string; min_rating?: number; offset?: number; limit?: number },
+  ) => request<Paginated<SyntheticPair>>(`/projects/${projectId}/synthetic/pairs${query(params)}`),
+  updatePair: (id: string, body: PairUpdate) =>
+    request<SyntheticPair>(`/synthetic/pairs/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deletePair: (id: string) => request<void>(`/synthetic/pairs/${id}`, { method: 'DELETE' }),
+  reviewPairs: (projectId: string, body: BulkReview) =>
+    request<{ updated: number }>(`/projects/${projectId}/synthetic/review`, { method: 'POST', body: JSON.stringify(body) }),
 }
 
 export function errorMessage(error: unknown): string {

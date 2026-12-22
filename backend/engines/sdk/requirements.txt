@@ -1,0 +1,6 @@
+# Isolated environment for Meta Synthetic Data Kit (Phase 4): QA / chain-of-thought
+# generation and LLM-as-judge curation from CorpusForge's cleaned documents.
+# Installed by: python scripts/setup_engine.py sdk
+# The kit talks to any OpenAI-compatible endpoint (Ollama, LM Studio, vLLM,
+# OpenAI, Together, ...); no model runs inside this environment.
+synthetic-data-kit==0.0.5
