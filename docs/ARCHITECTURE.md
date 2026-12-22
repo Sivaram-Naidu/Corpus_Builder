@@ -353,3 +353,75 @@ No new framework: Phase 5 adds formats to the Phase 3 dataset builder (Hugging F
 - Side-by-side preference annotation (a person picking between two model answers). Corrections in the review queue are the in-app source for now.
 - Running an evaluation (generating answers and scoring them) belongs with training in Phase 7.
 - Rebuilding older training datasets automatically when an evaluation set is added.
+
+
+## Phase 6: DataTrove (deferred on purpose, Dec 2026)
+
+The user chose to skip DataTrove on this laptop. IBM DPK's pure-Python runtime handles corpora of a few GB comfortably; DataTrove (streaming, sharded, multi-machine) only pays off well beyond that. Instead of installing it up front, CorpusForge watches each project (`services/scale`):
+
+- **Thresholds** (settings `CORPUSFORGE_SCALE_SUGGEST_*`): 2 GB of extracted text, 500,000 documents, or a last curation longer than 1 hour. At half a size threshold the project page shows an early "growing corpus" note.
+- **Where it shows:** a notice on the project page, a list on the dashboard (`DashboardStats.scale_suggestions`), and the curation job's message and report (`scale_advice`). `GET /api/projects/{id}/scale` has the numbers.
+- **When it fires:** ask for Phase 6. It would add DataTrove as another curation engine behind the existing adapter layer, so nothing else changes.
+
+## Phase 7: training hand-off (implemented, Dec 2026)
+
+CorpusForge stops at the data: it does not train (this laptop has no usable GPU). It writes a **training kit** per dataset, planned from the dataset's statistics.
+
+**Facts checked before writing the generators:**
+- **mlx-lm 0.32.2**, from the released wheel's source:
+  - The config keys are `CONFIG_DEFAULTS` in `lora.py`. `lora_parameters` can only be set in the file.
+  - A missing validation set only warns.
+  - `val_batches: -1` means the whole set, and `num_layers: -1` means all layers.
+  - Every split must hold at least `batch_size` rows.
+  - `generate(..., max_tokens=)`.
+  - `mlx_lm.fuse --export-gguf` supports llama/mistral/mixtral only and writes inside `--save-path`.
+  - PyYAML reads `1e-05` as a string, so the kit writes `1.0e-05`.
+- **TRL 1.20.0:**
+  - `SFTConfig(max_length=...)`; `max_seq_length` is gone.
+  - `DPOConfig(beta, max_length)`; `max_prompt_length` is gone.
+  - Trainers take `processing_class`.
+  - Unsloth 2026.12 pins `trl<=1.20.0` and `transformers<=5.18.0`.
+- **Unsloth:**
+  - `FastLanguageModel.from_pretrained` / `get_peft_model` / `save_pretrained_gguf(quantization_method="q4_k_m")`.
+  - `PatchDPOTrainer` is called only if present, since its docs page uses pre-1.0 TRL arguments.
+- **Models:** every preset id exists on the Hub and is not gated. The licenses are noted in the kit.
+
+**Kits:**
+- **MLX** (Apple Silicon; dataset target `mlx`; CPT or SFT): `lora_config.yaml`, `train.sh`, `export.sh`, optional `evaluate.sh`.
+  - Memory tiers: 8 GB → batch 1, 4 layers, checkpointing; 16 GB → batch 2, 8 layers; 32 GB → batch 4, 16 layers; more → all layers.
+  - Export: Llama/Mistral export via `mlx_lm.fuse --export-gguf`; other families through llama.cpp's `convert_hf_to_gguf.py`. Then `ollama create --quantize q4_K_M`.
+- **Unsloth** (dataset target `hf`; CPT, SFT or DPO): `train.py`, `kit_config.json`, `requirements.txt` (unsloth), `requirements-hf.txt`, `colab.ipynb`, optional `evaluate.py`.
+  - `train.py` uses Unsloth on NVIDIA. Otherwise it uses TRL + PEFT with the preset's full-precision twin (`hf_model`), because 4-bit bitsandbytes checkpoints only load on NVIDIA.
+  - `bf16`/`fp16` are set from the hardware.
+- **Not offered:** evaluation sets, managed-API datasets and Alpaca rows get no kit, and the kit says why.
+- **Evaluation:** `evaluate.py` scores the base model and the adapter on an evaluation set: normalised exact match, contains-reference and token F1. Qwen3 "thinking" is turned off and stripped.
+- **Safety:** model ids and Ollama names are validated against strict patterns before they reach shell scripts or YAML. Scripts are written with LF line endings and marked executable in the zip.
+
+**Verified:**
+- **Tests:** `tests/test_training_kit.py` (5 tests) covers:
+  - MLX and Unsloth kits end to end through the API
+  - YAML keys checked against mlx-lm's `CONFIG_DEFAULTS`
+  - float learning rate
+  - batch ≤ smallest split
+  - GGUF route per family
+  - DPO + evaluation kit
+  - refusals and validation messages
+  - templates compile and the scoring functions
+  - the Phase 6 suggestion (approaching, suggest, dashboard, curation message)
+  - Full suite: 108 pass.
+- **Real training on this laptop** (temporary TRL env from the kit's `requirements-hf.txt`: torch 2.16 CPU, transformers 5.18.0, TRL 1.20.0, PEFT 0.22.0, with SmolLM2-135M-Instruct):
+  - SFT kit: 3 steps, validation loss reported, adapter and merged model saved.
+  - DPO kit: 2 steps, preference metrics, adapter saved.
+  - `evaluate.py` scored the adapter.
+- **On a Mac:** the `training-kits` job in `.github/workflows/macos.yml`:
+  - Builds sample kits (`scripts/make_sample_kit.py`).
+  - MLX kit: trains 6 iterations, then runs `mlx_lm.generate` with the adapter, `evaluate.sh` and `export.sh` (GGUF + Modelfile).
+  - TRL route: runs on the Mac.
+- **Browser:**
+  - The Train button appears only on trainable datasets.
+  - The plan updates as you change options (24 GB → Qwen3 14B).
+  - The evaluation set is preselected, and the kit downloads.
+  - A bad model id gets a plain-English error.
+  - No overflow at phone width.
+  - The Phase 6 notice appears on the dashboard and the project page with a lowered threshold.
+- **Not verified here:** the Unsloth code path itself (needs an NVIDIA GPU; run the Colab notebook's 5-step smoke test first).

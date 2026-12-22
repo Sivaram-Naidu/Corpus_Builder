@@ -42,6 +42,7 @@ from app.services.cleaning import clean_text
 from app.services.curation.rules import EMPTY_RULE, DocFacts, Rule, build_rules
 from app.services.pipeline.runner import commit_new_job, ensure_no_active_job, serialized_job_creation
 from app.services.pipeline.tracker import JobTracker, build_stages
+from app.services.scale import project_scale
 from app.services.storage import StorageBackend, curation_key, get_storage
 from app.utils.hashing import stable_hash
 from app.utils.ids import utcnow
@@ -326,12 +327,13 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
         "skipped": job.config.get("skipped", []),
         "output_key": key,
     }
-    tracker.complete(
-        JobStatus.COMPLETED,
-        f"Kept {counts['kept']} of {len(order)} document(s): {counts['duplicate']} duplicate(s), "
-        f"{counts['rejected']} rejected",
-        report,
-    )
+    message = (f"Kept {counts['kept']} of {len(order)} document(s): {counts['duplicate']} duplicate(s), "
+               f"{counts['rejected']} rejected")
+    scale = project_scale(db, job.project_id)
+    if scale["suggest_datatrove"]:  # Phase 6 was skipped on purpose; say when it would help
+        report["scale_advice"] = scale["reasons"]
+        message += ". Large corpus: consider DataTrove (Phase 6)"
+    tracker.complete(JobStatus.COMPLETED, message, report)
     _remove_old_artifacts(storage, job.project_id, keep=key)
 
 

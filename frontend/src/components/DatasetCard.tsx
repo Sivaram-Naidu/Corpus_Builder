@@ -1,4 +1,4 @@
-import { Download, Eye, Hammer, Trash2, TriangleAlert, X } from 'lucide-react'
+import { Download, Eye, GraduationCap, Hammer, Trash2, TriangleAlert, X } from 'lucide-react'
 import { useId, useState } from 'react'
 import { useApi } from '../hooks/useApi'
 import { useModal } from '../hooks/useModal'
@@ -6,6 +6,7 @@ import { api, errorMessage } from '../services/api'
 import type { DatasetFormat, DatasetRequest, DatasetSummary, ExportTarget, SystemInfo } from '../types'
 import { formatDate, formatNumber } from '../utils/format'
 import { NumberField } from './NumberField'
+import { TrainingKitModal } from './TrainingKitModal'
 import { Button, Card, CardHeader, ErrorBanner, Spinner, Toggle, cx, inputClass } from './ui'
 
 const TARGET_HINTS: Record<ExportTarget, string> = {
@@ -45,10 +46,14 @@ interface Props {
   onError: (message: string) => void
 }
 
+/** Datasets a training kit can be made for (see backend services/training/kit.py). */
+const trainable = (ds: DatasetSummary) => ds.format !== 'eval_qa' && ds.format !== 'sft_alpaca' && ds.target !== 'openai'
+
 export function DatasetCard({ projectId, value, onChange, system, busy, starting, canBuild, curated, refreshKey, syntheticKey, onBuild, onError }: Props) {
   const datasets = useApi(() => api.listDatasets(projectId), [projectId, refreshKey])
   const synthetic = useApi(() => api.syntheticSummary(projectId), [projectId, refreshKey, syntheticKey])
   const [previewId, setPreviewId] = useState<string | null>(null)
+  const [kitFor, setKitFor] = useState<DatasetSummary | null>(null)
   const [deleting, setDeleting] = useState<string | null>(null)
   const options = system?.dataset_options
   const kind: Kind = value ? kindOf(value.format) : 'cpt'
@@ -238,6 +243,11 @@ export function DatasetCard({ projectId, value, onChange, system, busy, starting
                     <Button variant="ghost" onClick={() => setPreviewId(ds.id)}>
                       <Eye className="h-4 w-4" /> Preview
                     </Button>
+                    {trainable(ds) && (
+                      <Button variant="secondary" onClick={() => setKitFor(ds)} aria-label={`Training kit for ${ds.name}`}>
+                        <GraduationCap className="h-4 w-4" /> Train
+                      </Button>
+                    )}
                     <a href={api.datasetDownloadUrl(ds.id)} download
                       className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
                       <Download className="h-4 w-4" /> Download
@@ -282,6 +292,10 @@ export function DatasetCard({ projectId, value, onChange, system, busy, starting
         </div>
       </div>
       {previewId && <DatasetPreview datasetId={previewId} onClose={() => setPreviewId(null)} />}
+      {kitFor && (
+        <TrainingKitModal dataset={kitFor} onClose={() => setKitFor(null)}
+          evalSets={(datasets.data ?? []).filter((d) => d.format === 'eval_qa')} />
+      )}
     </Card>
   )
 }

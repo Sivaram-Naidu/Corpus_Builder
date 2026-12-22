@@ -21,8 +21,10 @@ from app.schemas.file import SourceFileOut, UploadRejection, UploadResponse
 from app.schemas.job import JobOut
 from app.schemas.pipeline import ProcessRequest
 from app.schemas.project import ProjectCreate, ProjectOut
+from app.schemas.scale import ScaleAdvice
 from app.services.ingestion.upload import ingest_upload
 from app.services.pipeline.runner import create_process_job
+from app.services.scale import project_scale
 from app.services.storage import get_storage
 
 logger = logging.getLogger(__name__)
@@ -46,6 +48,13 @@ def list_projects(db: Session = Depends(get_db)) -> list[ProjectOut]:
 @router.get("/{project_id}", response_model=ProjectOut)
 def get_project(project_id: str, db: Session = Depends(get_db)) -> ProjectOut:
     return projects_out(db, [get_project_or_404(db, project_id)])[0]
+
+
+@router.get("/{project_id}/scale", response_model=ScaleAdvice)
+def get_project_scale(project_id: str, db: Session = Depends(get_db)) -> ScaleAdvice:
+    """Corpus size, and whether DataTrove (Phase 6) is now worth adding."""
+    get_project_or_404(db, project_id)
+    return ScaleAdvice(**project_scale(db, project_id))
 
 
 @router.post("/{project_id}/upload", response_model=UploadResponse, status_code=status.HTTP_201_CREATED)

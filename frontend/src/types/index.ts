@@ -278,6 +278,7 @@ export interface DashboardStats {
   synthetic_pairs: number
   files_by_format: Record<string, number>
   recent_jobs: Job[]
+  scale_suggestions: ScaleSuggestion[]
 }
 
 export interface SystemInfo {
@@ -508,4 +509,61 @@ export interface BulkReview {
   min_rating?: number | null
   max_rating?: number | null
   ids?: string[]
+}
+
+// Phase 6 suggestion: project size
+export interface ScaleAdvice {
+  documents: number
+  characters: number
+  last_curation_seconds: number | null
+  suggest_datatrove: boolean
+  approaching: boolean
+  reasons: string[]
+  thresholds: Record<string, number>
+  advice: string | null
+}
+export interface ScaleSuggestion {
+  project_id: string
+  project_name: string
+  reasons: string[]
+}
+
+// Phase 7: training hand-off
+export type Trainer = 'mlx' | 'unsloth'
+export interface ModelPreset {
+  id: string
+  label: string
+  family: string
+  min_memory_gb: number
+  license: string
+  hf_model: string | null
+}
+export interface TrainingPresets {
+  mlx: ModelPreset[]
+  unsloth: ModelPreset[]
+  memory_options: number[]
+}
+export interface TrainingKitRequest {
+  trainer?: Trainer | null
+  base_model?: string | null
+  memory_gb: number
+  epochs?: number | null
+  learning_rate?: number | null
+  lora_rank?: number | null
+  max_seq_length?: number | null
+  eval_dataset_id?: string | null
+  export_gguf: boolean
+  model_name: string
+}
+export interface TrainingPlan {
+  trainer: Trainer
+  trainer_label: string
+  kind: 'cpt' | 'sft' | 'dpo'
+  base_model: string
+  model_family: string
+  settings: Record<string, number | string | boolean | null>
+  commands: string[]
+  files: string[]
+  warnings: string[]
+  config_preview: string
 }

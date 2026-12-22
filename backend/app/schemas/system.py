@@ -4,6 +4,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from app.schemas.scale import ScaleSuggestion
+
 from app.schemas.curation import CurationRequest
 from app.schemas.dataset import DatasetRequest
 from app.schemas.dataset_out import DatasetOptions
@@ -21,6 +23,8 @@ class DashboardStats(BaseModel):
     total_characters: int
     generated_datasets: int
     synthetic_pairs: int = 0
+    # Projects large enough that DataTrove (Phase 6) would help.
+    scale_suggestions: list[ScaleSuggestion] = []
     files_by_format: dict[str, int]
     recent_jobs: list[JobOut]
 

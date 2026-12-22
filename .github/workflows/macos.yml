@@ -74,3 +74,50 @@ jobs:
         run: |
           npm ci
           npm run build
+
+  # Phase 7: generated training kits must really train. Tiny model, a few steps.
+  training-kits:
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Backend environment
+        working-directory: backend
+        run: |
+          uv venv .venv --python 3.12
+          uv pip install --python .venv/bin/python -r requirements.txt
+
+      - name: Generate sample kits through the API
+        working-directory: backend
+        run: .venv/bin/python scripts/make_sample_kit.py --out "$RUNNER_TEMP/kits"
+
+      - name: MLX kit - train, generate, evaluate, export
+        working-directory: ${{ runner.temp }}/kits/sft-mlx-kit
+        run: |
+          ./train.sh --iters 6 --steps-per-eval 3 --save-every 3
+          test -f adapters/adapters.safetensors
+          .venv/bin/mlx_lm.generate --model mlx-community/SmolLM2-135M-Instruct --adapter-path adapters \
+            --prompt "What does sample service 1 store?" --max-tokens 30
+          ./evaluate.sh --limit 2 --max-tokens 30
+          test -f results/tuned_summary.json
+          ./export.sh
+          test -f model-f16.gguf && test -f Modelfile
+
+      - name: Unsloth kits on CPU (plain TRL route) - SFT and DPO
+        working-directory: ${{ runner.temp }}/kits
+        run: |
+          uv venv trl-env --python 3.12
+          uv pip install --python trl-env/bin/python -r sft-unsloth-kit/requirements-hf.txt
+          (cd sft-unsloth-kit && ../trl-env/bin/python train.py --backend hf --max-steps 2 --no-export && test -f outputs/adapter/adapter_model.safetensors)
+          (cd sft-unsloth-kit && ../trl-env/bin/python evaluate.py --backend hf --model HuggingFaceTB/SmolLM2-135M-Instruct --adapter outputs/adapter --limit 2 --max-tokens 20)
+          (cd dpo-unsloth-kit && ../trl-env/bin/python train.py --backend hf --max-steps 2 --no-export && test -f outputs/adapter/adapter_model.safetensors)

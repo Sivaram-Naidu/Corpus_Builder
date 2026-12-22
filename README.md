@@ -135,7 +135,7 @@ backend/scripts/           setup_engine.py
 tests/                     pytest suite + sample-file generators
 ```
 
-### Data flow (Phases 1–5)
+### Data flow (Phases 1–7)
 
 ```
 Upload ──► validate (extension, declared MIME, magic bytes, ZIP inspection, size)
@@ -232,7 +232,7 @@ Document IDs are deterministic (`source file + extractor + sequence`), so re-run
 
 ---
 
-## API (Phases 1–5)
+## API (Phases 1–7)
 
 | Method | Path | Description |
 |---|---|---|
@@ -278,6 +278,21 @@ Dataset builds take `synthetic: none/include/only` to add approved pairs.
 
 - **Preferences are never generated.** They come from imported records that already hold one (prompt/chosen/rejected fields, Anthropic HH transcripts, or chosen/rejected conversations with a shared beginning), or from synthetic pairs a reviewer corrected: the edit is `chosen`, the model's original answer `rejected`. MLX LM and managed APIs get no DPO export (mlx-lm has no DPO trainer).
 - `fields.chosen` / `fields.rejected` (with `fields.instruction` for the prompt) override field detection.
+**Training kits (Phase 7).** CorpusForge does not train models; it hands a dataset to a trainer as a ready-to-run kit:
+
+| `GET` / `POST` | Path | |
+|---|---|---|
+| `GET` | `/api/training/presets` | Tested base models for MLX LM and Unsloth, by memory |
+| `POST` | `/api/datasets/{id}/training-plan` | Preview: settings planned from the dataset's statistics, commands, warnings, config |
+| `POST` | `/api/datasets/{id}/training-kit` | Download the kit zip. Body: `{memory_gb, base_model?, epochs?, learning_rate?, lora_rank?, max_seq_length?, eval_dataset_id?, export_gguf, model_name}` |
+| `GET` | `/api/projects/{id}/scale` | Corpus size and whether DataTrove (Phase 6) is now worth adding |
+
+- **MLX kit** (dataset target `mlx`, Apple Silicon Mac): `lora_config.yaml` in mlx-lm's own format, `train.sh` (installs mlx-lm 0.32.2 and trains), `export.sh` (fuse → GGUF → `ollama create`), `evaluate.sh` with an evaluation set.
+- **Unsloth kit** (dataset target `hf`, NVIDIA): `train.py` (Unsloth if present, else TRL + PEFT, which also runs on an Apple GPU or CPU), `colab.ipynb` for a free Colab/Kaggle T4, requirements files, `evaluate.py`. DPO datasets train with TRL's `DPOTrainer`.
+- Settings come from the data: sequence length from the 95th-percentile row, iterations from rows × epochs, batch size and LoRA layers from the stated memory; warnings for too-big models, truncated rows, tiny datasets and model licenses.
+- Verified: on this Windows laptop the TRL route trained SFT and DPO kits and scored an adapter on CPU; the `macOS (Apple Silicon)` workflow trains a sample MLX kit, generates, evaluates and exports it to GGUF on a Mac, and runs the TRL route there. The Unsloth route itself needs an NVIDIA GPU and was not run here.
+- `python backend/scripts/make_sample_kit.py --out kits` builds sample kits from built-in sample data, to try a kit without your own.
+
 - **Hold-out:** documents and synthetic pairs used in an evaluation set are left out of later training builds of the project (`exclude_held_out`, default on; skipped rows are counted as `held_out`). Deleting the evaluation set releases them. Datasets built earlier are not changed.
 
 ---
@@ -298,6 +313,9 @@ Environment variables (or `backend/.env`), all prefixed with `CORPUSFORGE_`:
 | `CORPUSFORGE_ENGINES_DIR` | `backend/engines` | Isolated framework environments |
 | `CORPUSFORGE_DOCLING_TIMEOUT_SECONDS` | 3600 | Time limit for one Docling batch |
 | `CORPUSFORGE_DOCLING_NUM_THREADS` | 4 | CPU threads for Docling models |
+| `CORPUSFORGE_SCALE_SUGGEST_CHARS` | 2000000000 | Suggest DataTrove (Phase 6) above this much extracted text |
+| `CORPUSFORGE_SCALE_SUGGEST_DOCUMENTS` | 500000 | ... or above this many documents |
+| `CORPUSFORGE_SCALE_SUGGEST_CURATION_SECONDS` | 3600 | ... or when the last curation took longer |
 | `CORPUSFORGE_DOCLING_DEVICE` | auto | `auto` (Apple GPU on Apple Silicon Macs, CUDA on NVIDIA, else CPU), `cpu`, `mps` or `cuda` |
 | `CORPUSFORGE_DPK_TIMEOUT_SECONDS` | 3600 | Time limit for one IBM Data Prep Kit curation run |
 | `CORPUSFORGE_SDK_TIMEOUT_SECONDS` | 21600 | Time limit for one synthetic-generation run (local CPU models are slow) |
@@ -349,6 +367,6 @@ Updated for the framework-orchestration architecture (see [docs/ARCHITECTURE.md]
 | 3 | **Hugging Face Datasets**: CPT and SFT (Alpaca, messages, prompt/completion) formatting, validation, splits, JSONL/Parquet export, with presets for MLX LM (Mac), Unsloth/TRL (NVIDIA) and managed fine-tuning APIs | ✅ Done |
 | 4 | **Meta Synthetic Data Kit**: optional QA/instruction generation with a human review queue | ✅ Done |
 | 5 | DPO (real preference sources only) and evaluation datasets, held out of training builds | ✅ Done |
-| 6 | **DataTrove** as an optional large-scale engine | Next |
-| 7 | Training hand-off: **MLX LM** configs for Apple Silicon Macs and **Unsloth** configs for NVIDIA GPUs (local or cloud); fuse/convert steps to run the result in Ollama / LM Studio | |
-| 8 | Quality dashboard, processing report download, hardening, docs | |
+| 6 | **DataTrove** as an optional large-scale engine | Deferred: CorpusForge suggests it when a project grows past ~2 GB of text, 500k documents or a 1-hour curation |
+| 7 | Training hand-off: **MLX LM** configs for Apple Silicon Macs and **Unsloth** configs for NVIDIA GPUs (local or cloud); fuse/convert steps to run the result in Ollama / LM Studio; evaluation scripts | ✅ Done |
+| 8 | Quality dashboard, processing report download, hardening, docs | Next |

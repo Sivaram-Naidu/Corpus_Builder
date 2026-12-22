@@ -16,6 +16,8 @@ from app.schemas.dataset import FORMAT_LABELS, TARGET_FORMATS, TARGET_LABELS, Da
 from app.schemas.dataset_out import DatasetOptions
 from app.schemas.pipeline import ExtractionOptions
 from app.schemas.synthetic import KIND_LABELS, SyntheticRequest
+from app.schemas.scale import ScaleSuggestion
+from app.services.scale import project_scale
 from app.schemas.system import (
     Capabilities,
     DashboardStats,
@@ -100,4 +102,14 @@ def dashboard_stats(db: Session = Depends(get_db)) -> DashboardStats:
             db.execute(select(SourceFile.format, func.count(SourceFile.id)).group_by(SourceFile.format)).all()
         ),
         recent_jobs=jobs_out(db, recent),
+        scale_suggestions=_scale_suggestions(db),
     )
+
+
+def _scale_suggestions(db: Session) -> list[ScaleSuggestion]:
+    out = []
+    for project_id, name in db.execute(select(Project.id, Project.name)).all():
+        scale = project_scale(db, project_id)
+        if scale["suggest_datatrove"]:
+            out.append(ScaleSuggestion(project_id=project_id, project_name=name, reasons=scale["reasons"]))
+    return out

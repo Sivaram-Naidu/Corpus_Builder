@@ -1,4 +1,8 @@
 import type {
+  ScaleAdvice,
+  TrainingKitRequest,
+  TrainingPlan,
+  TrainingPresets,
   BulkReview,
   CurationRequest,
   CurationStatus,
@@ -152,6 +156,25 @@ export const api = {
   getDataset: (id: string) => request<DatasetDetail>(`/datasets/${id}`),
   deleteDataset: (id: string) => request<void>(`/datasets/${id}`, { method: 'DELETE' }),
   datasetDownloadUrl: (id: string) => `${BASE}/datasets/${id}/download`,
+  projectScale: (projectId: string) => request<ScaleAdvice>(`/projects/${projectId}/scale`),
+  trainingPresets: () => request<TrainingPresets>('/training/presets'),
+  trainingPlan: (datasetId: string, body: TrainingKitRequest) =>
+    request<TrainingPlan>(`/datasets/${datasetId}/training-plan`, { method: 'POST', body: JSON.stringify(body) }),
+  /** POST, so the kit zip is fetched as a blob and saved through a temporary link. */
+  downloadTrainingKit: async (datasetId: string, body: TrainingKitRequest): Promise<string> => {
+    const res = await fetch(`${BASE}/datasets/${datasetId}/training-kit`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+    if (!res.ok) throw await parseError(res)
+    const name = /filename="?([^";]+)"?/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ?? 'training-kit.zip'
+    const url = URL.createObjectURL(await res.blob())
+    const link = Object.assign(document.createElement('a'), { href: url, download: name })
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 10_000)
+    return name
+  },
 
   llmSettings: () => request<LlmSettings>('/settings/llm'),
   updateLlmSettings: (body: LlmSettingsUpdate) =>

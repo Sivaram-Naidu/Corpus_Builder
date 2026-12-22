@@ -12,6 +12,7 @@ import { FileDropzone } from '../components/FileDropzone'
 import { FilesTable } from '../components/FilesTable'
 import { JobsTable } from '../components/JobsTable'
 import { PipelineStatus } from '../components/PipelineStatus'
+import { ScaleNotice } from '../components/ScaleNotice'
 import { SyntheticCard } from '../components/SyntheticCard'
 import { Button, Card, CardHeader, EmptyState, ErrorBanner, PageHeader, ProgressBar, Spinner, Toggle } from '../components/ui'
 import { OBJECTIVES, formatDate, formatNumber } from '../utils/format'
@@ -275,6 +276,8 @@ export function ProjectDetailPage() {
             </div>
           </Card>
         </div>
+
+        <ScaleNotice projectId={projectId} refreshKey={docsRefreshKey} />
 
         <CurationCard
           summary={curation.data}

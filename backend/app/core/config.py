@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     engines_dir: Path = BACKEND_DIR / "engines"
     docling_timeout_seconds: int = 3600  # whole Docling batch (per job)
     docling_num_threads: int = 4
+    # When to suggest DataTrove (Phase 6) for a project: extracted text, document
+    # count, or the last curation's duration. CORPUSFORGE_SCALE_SUGGEST_*.
+    scale_suggest_chars: int = 2_000_000_000
+    scale_suggest_documents: int = 500_000
+    scale_suggest_curation_seconds: int = 3600
     # auto | cpu | mps | cuda (env CORPUSFORGE_DOCLING_DEVICE). auto uses the Apple GPU on an
     # Apple Silicon Mac; set cpu if a model misbehaves on MPS.
     docling_device: Literal["auto", "cpu", "mps", "cuda"] = "auto"

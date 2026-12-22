@@ -44,6 +44,17 @@ export function DashboardPage() {
       {loading && !data && <Spinner />}
       {data && (
         <div className="space-y-6">
+          {data.scale_suggestions.length > 0 && (
+            <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+              <p className="font-medium">Time for Phase 6: DataTrove</p>
+              <p className="mt-0.5">These projects are large for the laptop-scale engines. DataTrove processes a corpus in shards and can run on several machines.</p>
+              <ul className="mt-1 list-disc pl-5 text-xs">
+                {data.scale_suggestions.map((s) => (
+                  <li key={s.project_id}><Link className="underline" to={`/projects/${s.project_id}`}>{s.project_name}</Link>: {s.reasons.join('; ')}</li>
+                ))}
+              </ul>
+            </div>
+          )}
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
             <StatCard label="Projects" value={formatNumber(data.total_projects)} icon={<FolderOpen className="h-5 w-5" />} />
             <StatCard
