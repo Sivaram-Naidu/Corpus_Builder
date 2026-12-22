@@ -54,6 +54,19 @@ export function DocumentExplorer({
 
   const extracted = files.filter((f) => f.document_count > 0)
 
+  // After a refresh the current page can be past the end (e.g. fewer rejected
+  // documents after re-curating): jump to the last page that has items.
+  useEffect(() => {
+    if (data && data.items.length === 0 && data.total > 0 && offset > 0) {
+      setOffset(Math.max(0, Math.floor((data.total - 1) / PAGE_SIZE) * PAGE_SIZE))
+    }
+  }, [data, offset])
+
+  // A filtered file that no longer has documents would leave an invisible filter on.
+  useEffect(() => {
+    if (fileFilter && files.length > 0 && !extracted.some((f) => f.id === fileFilter)) onFileFilterChange('')
+  }, [fileFilter, files, extracted, onFileFilterChange])
+
   return (
     <div>
       <div className="flex flex-wrap gap-3 border-b border-slate-100 px-5 py-3">
@@ -63,6 +76,7 @@ export function DocumentExplorer({
             className={`${inputClass} pl-9`}
             placeholder="Search titles and previews…"
             value={search}
+            maxLength={200}
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>

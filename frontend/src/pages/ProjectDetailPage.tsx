@@ -20,7 +20,8 @@ export function ProjectDetailPage() {
   const { projectId = '' } = useParams()
   const project = useApi(() => api.getProject(projectId), [projectId])
   const files = useApi(() => api.listFiles(projectId), [projectId])
-  const jobs = useApi(() => api.listProjectJobs(projectId), [projectId])
+  // Enough history to still find the latest extraction after many curation runs.
+  const jobs = useApi(() => api.listProjectJobs(projectId, 100), [projectId])
   const system = useApi(() => api.systemInfo(), [])
   const curation = useApi(() => api.curationSummary(projectId), [projectId])
 
@@ -52,7 +53,8 @@ export function ProjectDetailPage() {
     await Promise.all([project.reload(), files.reload(), jobs.reload(), curation.reload()])
   }
 
-  // Poll while a job runs; when it finishes, refresh everything once more.
+  // Poll while a job runs; when it finishes, refresh everything once more: the
+  // poll that saw the job finish may have read the summary before it was committed.
   usePolling(refreshAll, 1500, running)
   const [wasRunning, setWasRunning] = useState(false)
   useEffect(() => {
@@ -60,7 +62,9 @@ export function ProjectDetailPage() {
     else if (wasRunning) {
       setWasRunning(false)
       setDocsRefreshKey((k) => k + 1)
+      void Promise.all([project.reload(), files.reload(), curation.reload()])
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [running, wasRunning])
 
   const pendingCount = useMemo(
@@ -116,7 +120,8 @@ export function ProjectDetailPage() {
     document.getElementById('documents')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
-  if (project.error) return <ErrorBanner message={project.error} />
+  // Only a failed first load replaces the page; a failed background refresh shows a banner.
+  if (project.error && !project.data) return <ErrorBanner message={project.error} />
   if (!project.data) return <Spinner />
   const p = project.data
   const canProcess = !running && (reprocess ? (files.data?.length ?? 0) > 0 : pendingCount > 0)
@@ -149,6 +154,15 @@ export function ProjectDetailPage() {
 
       <div className="space-y-6">
         {actionError && <ErrorBanner message={actionError} />}
+        {project.error && <ErrorBanner message={`Could not refresh the project: ${project.error}`} />}
+        {system.error && (
+          <div className="space-y-2">
+            <ErrorBanner message={`Could not load the processing options, so jobs can't be started: ${system.error}`} />
+            <Button variant="secondary" onClick={() => void system.reload()}>
+              <RefreshCw className="h-4 w-4" /> Retry
+            </Button>
+          </div>
+        )}
 
         <div className="grid gap-6 lg:grid-cols-5">
           <Card className="lg:col-span-2">
@@ -171,8 +185,8 @@ export function ProjectDetailPage() {
                   {uploadResult.accepted.length > 0 && (
                     <p className="text-emerald-700">{uploadResult.accepted.length} file(s) uploaded.</p>
                   )}
-                  {uploadResult.rejected.map((r) => (
-                    <p key={r.filename} className="text-red-600">
+                  {uploadResult.rejected.map((r, i) => (
+                    <p key={`${i}-${r.filename}`} className="text-red-600">
                       <span className="font-medium">{r.filename}</span>: {r.error}
                     </p>
                   ))}
@@ -265,7 +279,7 @@ export function ProjectDetailPage() {
         {jobs.data && jobs.data.length > 0 && (
           <Card>
             <CardHeader title="Job history" description="Each job stores its full configuration and a config hash for reproducibility." />
-            <JobsTable jobs={jobs.data} showProject={false} />
+            <JobsTable jobs={jobs.data.slice(0, 10)} showProject={false} />
           </Card>
         )}
       </div>

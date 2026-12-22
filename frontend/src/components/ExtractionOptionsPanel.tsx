@@ -1,4 +1,5 @@
 import type { ExtractionOptions, SystemInfo } from '../types'
+import { NumberField } from './NumberField'
 import { Toggle, inputClass } from './ui'
 
 interface Props {
@@ -108,7 +109,11 @@ export function ExtractionOptionsPanel({ value, onChange, capabilities, disabled
             <input
               className={inputClass}
               value={value.ocr_language}
-              onChange={(e) => set('ocr_language', e.target.value)}
+              onChange={(e) => set('ocr_language', e.target.value.trim())}
+              onBlur={(e) => {
+                // The server only accepts codes like "eng" or "eng+deu": fall back rather than send a bad value.
+                if (!/^[A-Za-z_]{3,}(\+[A-Za-z_]{3,})*$/.test(e.target.value.trim())) set('ocr_language', 'eng')
+              }}
               placeholder="eng or eng+deu"
             />
           </div>
@@ -164,13 +169,14 @@ export function ExtractionOptionsPanel({ value, onChange, capabilities, disabled
         />
         <div>
           <label className="mb-1 block text-sm font-medium text-slate-700">Max characters per document</label>
-          <input
-            type="number"
-            min={10000}
-            step={10000}
-            className={inputClass}
+          <NumberField
+            min={10_000}
+            max={50_000_000}
+            step={10_000}
+            integer
             value={value.max_document_chars}
-            onChange={(e) => set('max_document_chars', Number(e.target.value))}
+            onChange={(v) => set('max_document_chars', v)}
+            aria-label="Max characters per document"
           />
           <p className="mt-1 text-xs text-slate-500">
             Longer documents are split at page/paragraph boundaries. Nothing is truncated.

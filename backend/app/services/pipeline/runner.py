@@ -6,13 +6,16 @@ never sinks the whole job."""
 
 from __future__ import annotations
 
+import functools
 import logging
 import shutil
+import threading
 from collections import Counter
 from contextlib import ExitStack
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -29,7 +32,7 @@ from app.integrations.docling_adapter import (
 )
 from app.services.extraction.docling_units import DoclingUnitsExtractor
 from app.services.extraction.registry import FRAMEWORK_LABELS, resolve_engines, uses_docling
-from app.services.extraction.service import extract_source_file
+from app.services.extraction.service import extract_source_file, remove_stale_extraction_artifacts
 from app.services.pipeline.tracker import PROCESS_STAGES, JobTracker, build_stages
 from app.services.storage import StorageBackend, get_storage
 from app.utils.hashing import sha256_file, stable_hash
@@ -37,6 +40,29 @@ from app.utils.ids import utcnow
 from app.workers.job_queue import get_job_queue
 
 logger = logging.getLogger(__name__)
+
+
+# Job creation is check-then-insert; this lock serialises it within the server
+# process, and a partial unique index on jobs (see init_db) backs it up.
+_JOB_CREATION_LOCK = threading.Lock()
+
+
+def serialized_job_creation(create):
+    @functools.wraps(create)
+    def wrapper(*args, **kwargs):
+        with _JOB_CREATION_LOCK:
+            return create(*args, **kwargs)
+
+    return wrapper
+
+
+def commit_new_job(db: Session, job: Job) -> None:
+    db.add(job)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise ConflictError("Another job was started for this project at the same moment.") from exc
 
 
 def ensure_no_active_job(db: Session, project_id: str) -> None:
@@ -47,6 +73,7 @@ def ensure_no_active_job(db: Session, project_id: str) -> None:
         raise ConflictError(f"A {active.job_type} job ({active.id}) is already running for this project.")
 
 
+@serialized_job_creation
 def create_process_job(db: Session, project: Project, request: ProcessRequest) -> Job:
     ensure_no_active_job(db, project.id)
 
@@ -96,8 +123,7 @@ def create_process_job(db: Session, project: Project, request: ProcessRequest) -
         app_version=settings.app_version,
         message=f"Queued {len(files)} file(s) for processing.",
     )
-    db.add(job)
-    db.commit()
+    commit_new_job(db, job)
     get_job_queue().submit(run_process_job, job.id)
     return job
 
@@ -117,7 +143,17 @@ def run_process_job(job_id: str) -> None:
             db.rollback()
             job = db.get(Job, job_id)
             if job is not None:
+                # Files this job left mid-processing would otherwise stay PROCESSING
+                # (and be skipped by the default /process) until a restart.
+                for source in db.scalars(select(SourceFile).where(
+                    SourceFile.id.in_(job.config.get("file_ids", [])),
+                    SourceFile.status == FileStatus.PROCESSING,
+                )):
+                    source.status = FileStatus.FAILED
+                    source.error = "Processing stopped because the job failed. Run processing again."
                 JobTracker(db, job).fail(f"Unexpected error: {type(exc).__name__}: {exc}")
+        finally:
+            shutil.rmtree(get_settings().tmp_dir / f"docling-{job_id}", ignore_errors=True)
 
 
 def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend) -> None:
@@ -199,6 +235,7 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
             info.update(result.as_info(), job_id=job.id, config_hash=job.config_hash)
             source.extraction_info = info
             db.commit()
+            remove_stale_extraction_artifacts(db, storage, source)
             succeeded += 1
             total_docs += result.document_count
             total_chars += result.total_chars
@@ -219,12 +256,11 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
             source.error = message
             source.processed_at = utcnow()
             db.commit()
+            remove_stale_extraction_artifacts(db, storage, source)  # drops this run's partial output
             failed += 1
             per_file.append({"file_id": source.id, "filename": source.original_filename,
                              "status": "failed", "error": message})
 
-    if docling_files:
-        shutil.rmtree(get_settings().tmp_dir / f"docling-{job.id}", ignore_errors=True)
 
     stats = {
         "files_succeeded": succeeded,
@@ -353,3 +389,25 @@ def recover_interrupted_jobs() -> None:
         for source in db.scalars(select(SourceFile).where(SourceFile.status == FileStatus.PROCESSING)):
             source.status = FileStatus.FAILED
             source.error = "Processing was interrupted by a server restart. Run processing again."
+    _sweep_stale_temp_files()
+
+
+def _sweep_stale_temp_files() -> None:
+    """On startup nothing is running, so work folders and half-written files
+    left behind by a crash or a killed server can go."""
+    settings = get_settings()
+    removed = 0
+    if settings.tmp_dir.is_dir():
+        for path in settings.tmp_dir.iterdir():
+            if path.is_dir() and path.name.startswith(("curate-", "docling-", "dpk-")):
+                shutil.rmtree(path, ignore_errors=True)
+                removed += 1
+            elif path.is_file() and path.suffix in (".json", ".tmp", ".part", ".upload"):
+                path.unlink(missing_ok=True)
+                removed += 1
+    if settings.storage_root.is_dir():
+        for path in settings.storage_root.rglob(".*.tmp"):
+            path.unlink(missing_ok=True)
+            removed += 1
+    if removed:
+        logger.info("Removed %d stale temporary file(s)/folder(s)", removed)

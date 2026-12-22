@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { api } from '../services/api'
 import { useApi } from '../hooks/useApi'
@@ -11,15 +11,52 @@ type Tab = 'content' | 'cleaned' | 'curation' | 'metadata' | 'provenance'
 
 export function DocumentModal({ documentId, onClose }: { documentId: string; onClose: () => void }) {
   const [currentId, setCurrentId] = useState(documentId)
-  const { data: doc, error, loading } = useApi(() => api.getDocument(currentId), [currentId])
+  const { data, error, loading } = useApi(() => api.getDocument(currentId), [currentId])
+  // useApi keeps the previous result while a new one loads: never show another document's content.
+  const doc = data?.id === currentId ? data : undefined
+  const titleId = useId()
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
   const [tab, setTab] = useState<Tab>('content')
   const tabs: Tab[] = doc?.curation
     ? ['content', 'cleaned', 'curation', 'metadata', 'provenance']
     : ['content', 'metadata', 'provenance']
   const label = (t: Tab) => (t === 'content' ? 'extracted' : t)
 
+  // Focus moves into the dialog, Tab stays inside it, the page behind doesn't
+  // scroll, and focus returns to the opening element on close.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    const opener = document.activeElement as HTMLElement | null
+    const overflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    closeRef.current?.focus()
+    return () => {
+      document.body.style.overflow = overflow
+      opener?.focus?.()
+    }
+  }, [])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') return onClose()
+      if (e.key !== 'Tab' || !dialogRef.current) return
+      const focusable = dialogRef.current.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      )
+      if (focusable.length === 0) return
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault()
+        last.focus()
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault()
+        first.focus()
+      } else if (!dialogRef.current.contains(document.activeElement)) {
+        e.preventDefault()
+        first.focus()
+      }
+    }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
@@ -27,14 +64,16 @@ export function DocumentModal({ documentId, onClose }: { documentId: string; onC
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" onClick={onClose}>
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
+        aria-labelledby={titleId}
         className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl bg-white shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4 border-b border-slate-100 px-5 py-4">
           <div className="min-w-0">
-            <h3 className="truncate text-base font-semibold text-slate-900">
+            <h3 id={titleId} className="truncate text-base font-semibold text-slate-900">
               {doc?.title || doc?.source_file || 'Document'}
             </h3>
             {doc && (
@@ -42,7 +81,7 @@ export function DocumentModal({ documentId, onClose }: { documentId: string; onC
                 {doc.source_file} · #{doc.sequence} · {formatNumber(doc.char_count)} chars ·{' '}
                 {formatNumber(doc.word_count)} words
                 {doc.language && ` · ${doc.language}`}
-                {doc.page_start && ` · pages ${doc.page_start}–${doc.page_end}`}
+                {doc.page_start != null && ` · pages ${doc.page_start}–${doc.page_end}`}
                 {doc.curation && (
                   <span className="ml-2 align-middle">
                     <StatusBadge status={doc.curation.status} />
@@ -51,7 +90,7 @@ export function DocumentModal({ documentId, onClose }: { documentId: string; onC
               </p>
             )}
           </div>
-          <button onClick={onClose} className="rounded p-1 text-slate-400 hover:bg-slate-100" aria-label="Close">
+          <button ref={closeRef} onClick={onClose} className="rounded p-1 text-slate-400 hover:bg-slate-100" aria-label="Close">
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -73,7 +112,7 @@ export function DocumentModal({ documentId, onClose }: { documentId: string; onC
 
         <div className="flex-1 overflow-auto p-5">
           {loading && <Spinner />}
-          {error && <ErrorBanner message={error} />}
+          {error && !loading && <ErrorBanner message={error} />}
           {doc && tab === 'content' && (
             <pre className="whitespace-pre-wrap break-words font-mono text-[13px] leading-relaxed text-slate-800">
               {doc.content}

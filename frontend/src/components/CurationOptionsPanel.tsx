@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { CleaningOptions, CurationRequest, DedupOptions, FilterOptions, SystemInfo } from '../types'
+import { NumberField } from './NumberField'
 import { Toggle, cx, inputClass } from './ui'
 
 interface Props {
@@ -18,7 +19,8 @@ function RuleInput({
   fallback,
   step = 0.01,
   min = 0,
-  max,
+  max = 1,
+  integer = false,
   needsDpk,
   dpkMissing,
 }: {
@@ -30,17 +32,21 @@ function RuleInput({
   step?: number
   min?: number
   max?: number
+  integer?: boolean
   needsDpk?: boolean
   dpkMissing?: boolean
 }) {
   const on = value !== null
+  // Remember the last number so switching the rule off and on again restores it.
+  const last = useRef(value ?? fallback)
+  if (value !== null) last.current = value
   return (
     <div className={cx('flex items-start gap-3', needsDpk && dpkMissing && 'opacity-60')}>
       <input
         type="checkbox"
         className="mt-1 h-4 w-4 rounded border-slate-300 text-indigo-600"
         checked={on}
-        onChange={(e) => onChange(e.target.checked ? fallback : null)}
+        onChange={(e) => onChange(e.target.checked ? last.current : null)}
         aria-label={`Enable: ${label}`}
       />
       <div className="min-w-0 flex-1">
@@ -53,22 +59,36 @@ function RuleInput({
               </span>
             )}
           </span>
-          <input
-            type="number"
-            className={cx(inputClass, 'w-24 py-1 text-right')}
-            value={on ? value : ''}
-            placeholder="off"
-            disabled={!on}
-            step={step}
-            min={min}
-            max={max}
-            onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))}
-          />
+          {on ? (
+            <NumberField
+              className="w-28 py-1 text-right"
+              value={value}
+              onChange={onChange}
+              min={min}
+              max={max}
+              integer={integer}
+              step={step}
+              aria-label={label}
+            />
+          ) : (
+            <input className={cx(inputClass, 'w-28 py-1 text-right')} value="" placeholder="off" disabled aria-label={`${label} (off)`} />
+          )}
         </div>
         {description && <p className="mt-0.5 text-xs text-slate-500">{description}</p>}
       </div>
     </div>
   )
+}
+
+/** "EN, pt-br" → ["en", "pt-BR"]: the server accepts lower-case ISO 639 codes with an optional region. */
+function parseLanguages(text: string): string[] {
+  return text
+    .split(/[\s,]+/)
+    .filter(Boolean)
+    .map((code) => {
+      const [lang, region] = code.split('-', 2)
+      return region ? `${lang.toLowerCase()}-${region.length === 2 ? region.toUpperCase() : region}` : lang.toLowerCase()
+    })
 }
 
 export function CurationOptionsPanel({ value, onChange, capabilities, disabled }: Props) {
@@ -170,25 +190,24 @@ export function CurationOptionsPanel({ value, onChange, capabilities, disabled }
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block text-sm font-medium text-slate-700">Similarity threshold</label>
-                <input
-                  type="number"
-                  className={inputClass}
+                <NumberField
                   min={0.5}
                   max={0.99}
                   step={0.05}
                   value={value.dedup.fuzzy_threshold}
-                  onChange={(e) => setDedup('fuzzy_threshold', Number(e.target.value))}
+                  onChange={(v) => setDedup('fuzzy_threshold', v)}
+                  aria-label="Similarity threshold"
                 />
               </div>
               <div>
                 <label className="mb-1 block text-sm font-medium text-slate-700">Shingle size (words)</label>
-                <input
-                  type="number"
-                  className={inputClass}
+                <NumberField
                   min={1}
                   max={20}
+                  integer
                   value={value.dedup.word_shingle_size}
-                  onChange={(e) => setDedup('word_shingle_size', Number(e.target.value))}
+                  onChange={(v) => setDedup('word_shingle_size', v)}
+                  aria-label="Shingle size (words)"
                 />
               </div>
             </div>
@@ -202,15 +221,15 @@ export function CurationOptionsPanel({ value, onChange, capabilities, disabled }
       <fieldset className="space-y-3" disabled={disabled}>
         <legend className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Quality filter</legend>
         <div className="grid gap-x-8 gap-y-3 md:grid-cols-2">
-          <RuleInput label="Minimum words" value={f.min_words} fallback={5} step={1} min={1}
+          <RuleInput label="Minimum words" value={f.min_words} fallback={5} step={1} min={1} max={1_000_000} integer
             onChange={(v) => setFilter('min_words', v)} />
-          <RuleInput label="Maximum words" value={f.max_words} fallback={100000} step={1} min={1}
+          <RuleInput label="Maximum words" value={f.max_words} fallback={100000} step={1} min={1} max={100_000_000} integer
             onChange={(v) => setFilter('max_words', v)} />
           <RuleInput label="Max replacement characters (share)" value={f.max_replacement_char_ratio} fallback={0.01}
             description="U+FFFD left after cleaning signals extraction damage."
-            onChange={(v) => setFilter('max_replacement_char_ratio', v)} max={1} />
+            onChange={(v) => setFilter('max_replacement_char_ratio', v)} />
           <RuleInput label="Max symbol-to-word ratio" value={f.max_symbol_to_word_ratio} fallback={0.1}
-            description="# and … per word (Gopher: 0.1)." needsDpk dpkMissing={dpkMissing}
+            description="# and … per word (Gopher: 0.1)." needsDpk dpkMissing={dpkMissing} max={10}
             onChange={(v) => setFilter('max_symbol_to_word_ratio', v)} />
           <RuleInput label="Max ellipsis lines (share)" value={f.max_ellipsis_line_ratio} fallback={0.3}
             needsDpk dpkMissing={dpkMissing} max={1}
@@ -227,7 +246,7 @@ export function CurationOptionsPanel({ value, onChange, capabilities, disabled }
           <RuleInput label="Min words with letters (share)" value={f.min_alphabet_word_ratio} fallback={0.8}
             description="Off by default: tables and numeric data fail it." needsDpk dpkMissing={dpkMissing} max={1}
             onChange={(v) => setFilter('min_alphabet_word_ratio', v)} />
-          <RuleInput label="Min language confidence" value={f.min_language_score} fallback={0.5} max={1}
+          <RuleInput label="Min language confidence" value={f.min_language_score} fallback={0.5}
             onChange={(v) => setFilter('min_language_score', v)} />
         </div>
         <div className="grid gap-x-8 gap-y-3 pt-1 md:grid-cols-2">
@@ -238,7 +257,7 @@ export function CurationOptionsPanel({ value, onChange, capabilities, disabled }
               placeholder="any (e.g. en, de)"
               defaultValue={f.languages.join(', ')}
               onChange={(e) =>
-                setFilter('languages', e.target.value.split(/[\s,]+/).map((c) => c.trim()).filter(Boolean))
+                setFilter('languages', parseLanguages(e.target.value))
               }
             />
             <p className="mt-1 text-xs text-slate-500">ISO 639 codes. Empty keeps every language.</p>

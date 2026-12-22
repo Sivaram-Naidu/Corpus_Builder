@@ -44,7 +44,9 @@ export function useApi<T>(fetcher: () => Promise<T>, deps: DependencyList): ApiS
   return { data, error, loading, reload }
 }
 
-/** Run `callback` every `intervalMs` while `enabled`. */
+/** Run `callback` repeatedly while `enabled`, waiting `intervalMs` after each run
+ *  finishes. Polls never overlap, so a slow server can't pile up requests or have
+ *  every response discarded as stale. */
 export function usePolling(callback: () => void | Promise<void>, intervalMs: number, enabled: boolean) {
   const saved = useRef(callback)
   useEffect(() => {
@@ -52,7 +54,20 @@ export function usePolling(callback: () => void | Promise<void>, intervalMs: num
   })
   useEffect(() => {
     if (!enabled) return
-    const id = window.setInterval(() => void saved.current(), intervalMs)
-    return () => window.clearInterval(id)
+    let cancelled = false
+    let timer: number | undefined
+    const tick = async () => {
+      try {
+        await saved.current()
+      } catch {
+        // reload() reports its own errors; keep polling.
+      }
+      if (!cancelled) timer = window.setTimeout(tick, intervalMs)
+    }
+    timer = window.setTimeout(tick, intervalMs)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
   }, [intervalMs, enabled])
 }

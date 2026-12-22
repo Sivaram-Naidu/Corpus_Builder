@@ -109,7 +109,7 @@ def build_rules(options: FilterOptions) -> list[Rule]:
     if options.languages:
         codes = list(options.languages)
         quoted = ", ".join(f"'{c}'" for c in codes)
-        add(Rule("language", f"Language not in {', '.join(codes)}", sql=f"lang IN ({quoted})",
+        add(Rule("language", f"Language not in {', '.join(codes)} (or not detectable)", sql=f"lang IN ({quoted})",
                  native=lambda f: f.language in codes, needs=("lang_id",)))
     if options.min_language_score is not None:
         score = options.min_language_score

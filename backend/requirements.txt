@@ -17,5 +17,6 @@ defusedxml>=0.7
 
 # Text utilities
 ftfy>=6.2
+regex>=2024.11.6        # user-supplied patterns run with a timeout (ReDoS safety)
 langdetect>=1.0.9
 charset-normalizer>=3.3

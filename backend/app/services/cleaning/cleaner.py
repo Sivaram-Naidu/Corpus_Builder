@@ -21,11 +21,11 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
-from functools import lru_cache
 
 import ftfy
 
 from app.schemas.curation import CleaningOptions
+from app.utils.user_regex import compile_user_patterns, fullmatch_any
 
 _FENCE = re.compile(r"^\s*(```|~~~)")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b\u200c\u200d\u2060\ufeff]")
@@ -78,11 +78,6 @@ class CleanResult:
         return len(self.text)
 
 
-@lru_cache(maxsize=64)
-def _compile_custom(patterns: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
-    return tuple(re.compile(p, re.IGNORECASE) for p in patterns)
-
-
 def _is_table_line(stripped: str) -> bool:
     return stripped.startswith("|") or (stripped.endswith("|") and stripped.count("|") >= 2)
 
@@ -125,7 +120,7 @@ def clean_text(text: str, options: CleaningOptions) -> CleanResult:
     else:
         text = unicodedata.normalize("NFC", text)
 
-    custom = _compile_custom(tuple(options.custom_patterns)) if options.custom_patterns else ()
+    custom = compile_user_patterns(tuple(options.custom_patterns)) if options.custom_patterns else ()
     out: list[str] = []
     in_fence = False
     for line in text.split("\n"):
@@ -146,7 +141,7 @@ def clean_text(text: str, options: CleaningOptions) -> CleanResult:
         stripped = line.strip()
 
         rule: str | None = None
-        if custom and len(stripped) <= _CUSTOM_MAX_LINE and any(p.fullmatch(stripped) for p in custom):
+        if custom and len(stripped) <= _CUSTOM_MAX_LINE and fullmatch_any(custom, stripped):
             rule = "custom_pattern"
         elif options.remove_boilerplate and not _is_table_line(stripped) and not stripped.startswith("#"):
             rule = builtin_rule(stripped)

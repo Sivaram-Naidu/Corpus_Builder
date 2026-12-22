@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { CircleCheck, CircleDashed, CircleX, ExternalLink, RefreshCw } from 'lucide-react'
-import { api } from '../services/api'
+import { api, errorMessage } from '../services/api'
 import { useApi } from '../hooks/useApi'
 import type { FrameworkStatus } from '../types'
 import { Button, Card, ErrorBanner, PageHeader, Spinner, cx } from '../components/ui'
@@ -33,13 +33,17 @@ function StatusPill({ fw }: { fw: FrameworkStatus }) {
 
 export function IntegrationsPage() {
   const [refreshing, setRefreshing] = useState(false)
+  const [refreshError, setRefreshError] = useState<string>()
   const { data, error, loading, reload } = useApi(() => api.integrations(), [])
 
   const refresh = async () => {
     setRefreshing(true)
+    setRefreshError(undefined)
     try {
       await api.integrations(true)
       await reload()
+    } catch (err) {
+      setRefreshError(errorMessage(err))
     } finally {
       setRefreshing(false)
     }
@@ -56,7 +60,7 @@ export function IntegrationsPage() {
           </Button>
         }
       />
-      {error && <ErrorBanner message={error} />}
+      {(refreshError || error) && <ErrorBanner message={(refreshError || error)!} />}
       {loading && !data && <Spinner label="Checking frameworks…" />}
       {data && (
         <div className="grid gap-4 md:grid-cols-2">

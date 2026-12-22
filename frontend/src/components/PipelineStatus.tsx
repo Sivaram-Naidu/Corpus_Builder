@@ -38,7 +38,7 @@ function StageIcon({ stage }: { stage?: JobStage }) {
 function statSummary(stats: Record<string, unknown>): string[] {
   const out: string[] = []
   const n = (key: string) => (typeof stats[key] === 'number' ? (stats[key] as number) : undefined)
-  if (n('passed') !== undefined) out.push(`${n('passed')}/${n('checked')} passed`)
+  if (n('passed') !== undefined) out.push(n('checked') !== undefined ? `${n('passed')}/${n('checked')} passed` : `${n('passed')} passed`)
   if (n('documents') !== undefined) out.push(`${n('documents')} documents`)
   if (n('files_failed')) out.push(`${n('files_failed')} file(s) failed`)
   if (n('total_chars') !== undefined) out.push(`${new Intl.NumberFormat().format(n('total_chars')!)} chars`)

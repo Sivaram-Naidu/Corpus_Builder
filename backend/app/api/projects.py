@@ -4,6 +4,7 @@ import logging
 
 from typing import Literal
 
+from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Depends, File, Query, UploadFile, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -53,7 +54,7 @@ async def upload_files(
     files: list[UploadFile] = File(..., description="One or more documents"),
     db: Session = Depends(get_db),
 ) -> UploadResponse:
-    project = get_project_or_404(db, project_id)
+    project = await run_in_threadpool(get_project_or_404, db, project_id)
     settings = get_settings()
     if len(files) > settings.max_files_per_upload:
         raise ValidationFailed(
@@ -65,8 +66,7 @@ async def upload_files(
     for upload in files:
         name = upload.filename or "(unnamed)"
         try:
-            source = await ingest_upload(db, project, upload, storage=storage, settings=settings)
-            db.commit()
+            source = await ingest_upload(db, project, upload, storage=storage, settings=settings)  # commits
             accepted.append(SourceFileOut.model_validate(source))
         except FileRejected as exc:
             db.rollback()

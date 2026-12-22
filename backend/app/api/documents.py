@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import NotFoundError, StorageError
 from app.database.session import get_db
 from app.models import Document, DocumentCuration, SourceFile
 from app.schemas.document import CurationInfo, DocumentDetail, DocumentSummary, ExtractedDocument
 from app.services.extraction.service import read_document_record
 from app.services.storage import get_storage
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/documents", tags=["documents"])
 
 
@@ -57,7 +61,9 @@ def get_document(document_id: str, db: Session = Depends(get_db)) -> DocumentDet
             with storage.open_read(row.storage_key) as fh:
                 fh.seek(row.byte_offset)
                 cleaned = ExtractedDocument.model_validate_json(fh.read(row.byte_length))
-        except FileNotFoundError:
+        except (StorageError, OSError, ValidationError):
+            # The curated artifact is gone or unreadable: still show the document.
+            logger.warning("Curated record for %s unavailable at %s", doc.id, row.storage_key, exc_info=True)
             cleaned = None
     return DocumentDetail(
         **summary.model_dump(),

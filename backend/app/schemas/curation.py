@@ -10,6 +10,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.utils.user_regex import validate_user_pattern
+
 LANG_CODE = re.compile(r"^[a-z]{2,3}(-[A-Za-z]{2,4})?$")
 
 
@@ -41,10 +43,7 @@ class CleaningOptions(BaseModel):
                 continue
             if len(pattern) > 300:
                 raise ValueError("Each custom pattern must be at most 300 characters.")
-            try:
-                re.compile(pattern)
-            except re.error as exc:
-                raise ValueError(f"Invalid regular expression {pattern!r}: {exc}") from exc
+            validate_user_pattern(pattern)  # compiles and rejects pathologically slow patterns
             cleaned.append(pattern)
         return cleaned
 

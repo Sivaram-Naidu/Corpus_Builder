@@ -63,7 +63,8 @@ Radeon GPU (no CUDA), Python 3.12, `uv` available. Hugging Face downloads ran at
 | Hugging Face Datasets | `datasets` 5.2.0 | Main env (pure Python + pyarrow) | Phase 3 |
 | Meta Synthetic Data Kit | `synthetic-data-kit` 0.0.5 (CLI: `ingest`, `create`, `curate`, `save-as`) | Isolated env + an LLM endpoint | Phase 4 |
 | DataTrove | `datatrove` 0.11.0 (Python ≥ 3.11) | Optional isolated env | Phase 6 |
-| Unsloth | `unsloth` | Separate GPU machine | Phase 7 |
+| Unsloth | `unsloth` | Separate NVIDIA GPU machine (local or cloud) | Phase 7 |
+| MLX LM | `mlx-lm` 0.32.2 (Python ≥ 3.11) | Apple Silicon Mac only (e.g. M-series); never installed on Windows | Phase 7 (export from Phase 3) |
 
 Nothing beyond Docling was installed in Phase 1.
 
@@ -104,6 +105,13 @@ Nothing beyond Docling was installed in Phase 1.
    cannot run here. Phase 7 will produce Unsloth-compatible datasets (`text`; `messages`
    ChatML or ShareGPT `conversations`; DPO `prompt/chosen/rejected`) and a training-config
    export. Actual training needs a CUDA machine or WSL with an NVIDIA GPU.
+   **Apple Silicon alternative (added 2026-12-22):** `mlx-lm` fine-tunes on a Mac's
+   unified memory without NVIDIA. Verified against its LORA.md (v0.32.2): a data folder with
+   `train.jsonl` plus optional `valid.jsonl` / `test.jsonl`; row formats `text`, `messages`
+   (chat), `prompt`/`completion` and tools; fine-tune types `lora`, `dora`, `full`; QLoRA when
+   the base model is quantized; `--mask-prompt` for chat/completions. Core mlx-lm has **no
+   DPO**, so DPO data stays an Unsloth/TRL or managed-API route. GGUF export after fusing is
+   limited to some model families (Llama, Mistral, Mixtral).
 9. **The network to Hugging Face was very slow during setup**, which affects first-run model
    downloads. `python scripts/setup_engine.py docling --prefetch-models` downloads them up
    front, and conversion afterwards is fully offline.
@@ -115,11 +123,21 @@ Nothing beyond Docling was installed in Phase 1.
    hand-off format (`document_id`, `contents`, provenance columns) between CorpusForge
    and DPK, so DPK output never becomes the app's internal format.
 3. **HF Datasets:** CPT/SFT formatting, validation, splits, JSONL/Parquet export. This unlocks
-   usable output early.
+   usable output early. Export **presets per training target**:
+   - *MLX LM (Apple Silicon):* a folder with `train.jsonl`, `valid.jsonl` and `test.jsonl`, in
+     `text` (CPT), `messages` or `prompt`/`completion` (SFT) rows, ready for
+     `mlx_lm.lora --data <folder>`.
+   - *Unsloth / TRL (NVIDIA, local or cloud):* `text`, `messages` and Alpaca JSONL/Parquet.
+   - *Managed fine-tuning APIs:* chat `messages` JSONL.
+   Every preset gets a README with the matching training command.
 4. **Synthetic Data Kit + review queue:** depends on (3) for record storage and on the review UI.
 5. **DPO + evaluation datasets:** import and manual review, built on (3) and (4).
 6. **DataTrove (optional):** only where it beats the DPK transforms at scale.
-7. **Unsloth export** (training on CUDA hardware).
+7. **Training hand-off:**
+   - *Unsloth:* config/notebook export for an NVIDIA GPU, local or Colab/Kaggle/rented.
+   - *MLX LM:* generated `mlx_lm.lora` YAML config and commands for a Mac, with suggested
+     model size by unified memory, plus fuse/convert steps to run the result in Ollama or LM Studio.
+   - Training itself never runs inside CorpusForge on this Windows machine.
 8. Hardening, docs, and the quality dashboard.
 
 ## Integration layer (implemented)
@@ -179,3 +197,31 @@ Hand-off: the app writes JSONL `{document_id, contents}` and the worker returns 
 
 - **PII redaction (`pii_redactor`)**: pulls in Flair + PyTorch and downloads NER models from Hugging Face (hundreds of MB). At the measured 20–60 KB/s that takes hours. Not installed. Revisit when bandwidth allows, or offer Presidio's regex recognisers alone as a light option.
 - **Tokenization transform**: belongs with dataset export (Phase 3), where the target tokenizer is known.
+
+### Review fixes before Phase 3 (2026-12-22)
+
+Two independent reviews (backend, frontend) of Phases 1–2. Fixed, each with a regression test in `tests/test_hardening.py` where testable:
+
+- **Custom cleaning patterns could hang a job forever** (ReDoS). For example, `(a|aa)+b` on a line of 30 "a"s runs for minutes. Python's `re` cannot time out. User patterns now run with the `regex` package and a 0.1 s limit per line. They are also trial-run on hostile inputs when submitted, which gives a 422 with an explanation.
+- **One active job per project** was check-then-insert. It is now serialised by a lock and backed by a partial unique index (`uq_jobs_one_active_per_project`), created at startup so existing databases get it too.
+- **Windows file locking:**
+  - Removing old curated files no longer fails an already-successful job. The clean-up is best-effort and runs after completion.
+  - Storage replace and delete retry briefly while a reader holds the file.
+  - Extraction now writes one artifact per run (`<file_id>.<job_id>.jsonl`) and removes older ones after the commit, so index rows never point into a file that is being rewritten.
+- **Re-extracting a "keeper" document** now also clears the verdicts of documents marked as its duplicates. Before, they stayed excluded from the kept set.
+- **Native language rules** detect language on the cleaned text. Before, they used the extraction-time value, which is missing when detection was off, so every document was rejected.
+- **Worker subprocesses** are killed if event handling fails, instead of running on without a time limit.
+- **Files stuck in PROCESSING** after a failed job are reset. Stale work folders and temp files are swept at startup.
+- **Uploads** do their database and storage work off the event loop, and the same-content duplicate check is serialised.
+- **A missing curated record** no longer breaks `GET /documents/{id}`.
+- **Frontend:**
+  - Polls no longer overlap or starve.
+  - Summaries refresh after a job ends.
+  - Number fields can't send values the API rejects; a cleared rule field no longer switches the rule off.
+  - Language codes are normalised.
+  - The page no longer strands you on an empty results page.
+  - A failed `/system/info` request shows an error.
+  - The document dialog manages focus, and never shows the previous document.
+  - Other small display fixes.
+
+**Kept by design: dedup runs before quality filtering.** This is the order in the workflow spec and in DPK's own recipes. The consequence: if the document kept from a near-duplicate cluster is then rejected by a quality or language rule, its near-duplicates stay "duplicate" (linked to it) and are not re-judged. Exact duplicates have identical normalised text, so they would fail the same rules anyway. For fuzzy (≥ 0.8 similarity) clusters this is rare, and the link shows what happened.

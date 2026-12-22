@@ -152,8 +152,8 @@ export function NewProjectPage() {
               <div className="p-5 text-sm">
                 <p className="font-medium text-amber-800">The project was created, but some files were rejected:</p>
                 <ul className="mt-2 space-y-1 text-amber-700">
-                  {rejections.map((r) => (
-                    <li key={r.filename}>
+                  {rejections.map((r, idx) => (
+                    <li key={`${idx}-${r.filename}`}>
                       <span className="font-medium">{r.filename}</span>: {r.error}
                     </li>
                   ))}

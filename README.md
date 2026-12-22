@@ -12,7 +12,7 @@ Automated LLM corpus builder and dataset preparation platform. CorpusForge is an
 | Dataset formatting, validation, export | Hugging Face Datasets (Phase 3) |
 | Synthetic QA / instruction generation | Meta Synthetic Data Kit, optional with human review (Phase 4) |
 | Large-scale processing | DataTrove, optional (Phase 6) |
-| Fine-tuning | Unsloth-compatible export; training needs an NVIDIA GPU (Phase 7) |
+| Fine-tuning hand-off | **MLX LM** on Apple Silicon Macs (no NVIDIA needed) or **Unsloth** on NVIDIA GPUs, local or cloud (Phase 7). Training runs outside CorpusForge |
 
 > **Status: Phase 2 of the framework upgrade complete.** Docling (Phase 1) and IBM Data Prep Kit (Phase 2) are integrated through isolated environments and adapters. All 9 input formats are extracted end to end, then cleaned, deduplicated and quality-filtered, with every verdict and its reason recorded. The Integrations page reports every framework's real status. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the assessment and the [roadmap](#roadmap).
 
@@ -130,7 +130,7 @@ Curation replaces the previous verdicts only when the whole run succeeds. Re-ext
 ```
 corpusforge.db                                  SQLite metadata, jobs, document index
 storage/projects/<project_id>/raw/<file_id>.<ext>          original uploads (read-only, never modified)
-storage/projects/<project_id>/extracted/<file_id>.jsonl    extracted documents (common schema)
+storage/projects/<project_id>/extracted/<file_id>.<job_id>.jsonl  extracted documents (common schema; latest run per file)
 storage/projects/<project_id>/curated/<job_id>.jsonl       cleaned documents + curation verdict (latest run only)
 tmp/                                            in-flight uploads
 ```
@@ -250,6 +250,20 @@ Jobs are persisted in SQLite, and the executor only receives a job ID. The defau
 
 ---
 
+## Hardware
+
+CorpusForge itself needs **no GPU**: extraction, cleaning, dedup, filtering and dataset export all run on a CPU (Windows, macOS including Apple Silicon, or Linux). Training the model happens outside the tool, on whichever route suits you:
+
+| Route | Hardware | Typical use |
+|---|---|---|
+| **MLX LM** (`mlx_lm.lora`) | Apple Silicon Mac. Unified memory sets the size: roughly 16 GB → up to ~3–4B (7B 4-bit at a squeeze), 24–32 GB → 7–8B, 64 GB+ → 13B+ (LoRA/QLoRA) | Local SFT; small CPT runs |
+| **Unsloth / TRL** | NVIDIA GPU: local, free Colab/Kaggle T4, or rented A100/H100 (RunPod, Lambda, Modal, SageMaker) | SFT, CPT, DPO at any scale |
+| **Managed fine-tuning APIs** | None (provider's cloud) | Upload the exported JSONL and train |
+
+Fine-tuned models can then run locally (no NVIDIA needed) with Ollama, LM Studio or llama.cpp after conversion to GGUF, or with MLX on a Mac.
+
+---
+
 ## Roadmap
 
 Updated for the framework-orchestration architecture (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
@@ -258,9 +272,9 @@ Updated for the framework-orchestration architecture (see [docs/ARCHITECTURE.md]
 |---|---|---|
 | 1 | Inspect & re-architect; adapter layer; **Docling** integration; end-to-end ingestion | ✅ Done |
 | 2 | **IBM Data Prep Kit** (exact + fuzzy dedup, doc quality, repetition, language ID, rule filter) + custom normalization/cleaning with before/after view | ✅ Done (PII redaction deferred, see ARCHITECTURE.md) |
-| 3 | **Hugging Face Datasets**: CPT and SFT (Alpaca, messages) formatting, validation, JSONL/Parquet export | Next |
+| 3 | **Hugging Face Datasets**: CPT and SFT (Alpaca, messages, prompt/completion) formatting, validation, splits, JSONL/Parquet export, with presets for MLX LM (Mac), Unsloth/TRL (NVIDIA) and managed fine-tuning APIs | Next |
 | 4 | **Meta Synthetic Data Kit**: optional QA/instruction generation with a human review queue | |
 | 5 | DPO (real preference sources only) and evaluation datasets | |
 | 6 | **DataTrove** as an optional large-scale engine | |
-| 7 | **Unsloth**-compatible export; optional training on NVIDIA hardware | |
+| 7 | Training hand-off: **MLX LM** configs for Apple Silicon Macs and **Unsloth** configs for NVIDIA GPUs (local or cloud); fuse/convert steps to run the result in Ollama / LM Studio | |
 | 8 | Quality dashboard, processing report download, hardening, docs | |

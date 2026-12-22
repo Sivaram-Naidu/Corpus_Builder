@@ -16,8 +16,10 @@ def raw_file_key(project_id: str, file_id: str, extension: str) -> str:
     return f"projects/{project_id}/raw/{file_id}{extension}"
 
 
-def extraction_key(project_id: str, file_id: str) -> str:
-    return f"projects/{project_id}/extracted/{file_id}.jsonl"
+def extraction_key(project_id: str, file_id: str, version: str) -> str:
+    """One artifact per extraction run (`version` = job id), so a run never
+    rewrites a file that the live index rows still point into."""
+    return f"projects/{project_id}/extracted/{file_id}.{version}.jsonl"
 
 
 def curation_key(project_id: str, job_id: str) -> str:

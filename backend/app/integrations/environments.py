@@ -130,9 +130,17 @@ class IsolatedEnvironment:
                     if on_event is not None:
                         on_event(event)
                 returncode = proc.wait()
+            except BaseException:
+                # The caller's event handler (or anything else) failed: never leave the
+                # heavy worker running unsupervised, without its time limit.
+                proc.kill()
+                proc.wait()
+                raise
             finally:
                 if timer is not None:
                     timer.cancel()
+                if proc.stdout is not None:
+                    proc.stdout.close()
             stderr_thread.join(timeout=5)
         finally:
             request_path.unlink(missing_ok=True)

@@ -40,12 +40,12 @@ from app.schemas.curation import CurationRequest
 from app.schemas.document import ExtractedDocument
 from app.services.cleaning import clean_text
 from app.services.curation.rules import EMPTY_RULE, DocFacts, Rule, build_rules
-from app.services.pipeline.runner import ensure_no_active_job
+from app.services.pipeline.runner import commit_new_job, ensure_no_active_job, serialized_job_creation
 from app.services.pipeline.tracker import JobTracker, build_stages
 from app.services.storage import StorageBackend, curation_key, get_storage
 from app.utils.hashing import stable_hash
 from app.utils.ids import utcnow
-from app.utils.text import word_count
+from app.utils.text import detect_language, word_count
 from app.workers.job_queue import get_job_queue
 
 logger = logging.getLogger(__name__)
@@ -64,6 +64,7 @@ _PUNCT = str.maketrans("", "", string.punctuation)
 # Job creation
 # --------------------------------------------------------------------------- #
 
+@serialized_job_creation
 def create_curation_job(db: Session, project: Project, request: CurationRequest) -> Job:
     ensure_no_active_job(db, project.id)
     total = db.scalar(select(func.count(Document.id)).where(Document.project_id == project.id)) or 0
@@ -116,8 +117,7 @@ def create_curation_job(db: Session, project: Project, request: CurationRequest)
         app_version=settings.app_version,
         message=f"Queued curation of {total} document(s) ({'IBM Data Prep Kit' if engine == 'dpk' else 'native engine'}).",
     )
-    db.add(job)
-    db.commit()
+    commit_new_job(db, job)
     get_job_queue().submit(run_curation_job, job.id)
     return job
 
@@ -174,6 +174,10 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
     engine: str = job.config["engine"]
     skipped_ids = {s["id"] for s in job.config.get("skipped", [])}
     rules = [r for r in build_rules(request.filtering) if r.id not in skipped_ids]
+    # The native engine judges language itself, on the cleaned text: the value
+    # stored at extraction is missing when detection was off or ran on raw text.
+    # (With DPK, fastText language ID on the cleaned text replaces it later.)
+    detect_native_language = engine == "native" and any(r.id in ("language", "language_confidence") for r in rules)
     work.mkdir(parents=True, exist_ok=True)
 
     docs = db.execute(
@@ -204,12 +208,15 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
                 tracker.progress(0.3 * index / len(docs), f"Cleaning document {index + 1} of {len(docs)}")
             record = reader.read(row.storage_key, row.byte_offset, row.byte_length)
             result = clean_text(record.content, request.cleaning)
+            language, language_score = row.language, row.language_confidence
+            if detect_native_language:
+                language, language_score = detect_language(result.text)
             state = DocState(
                 id=row.id, chars_before=result.chars_before, chars=result.chars_after,
                 words=word_count(result.text), lines_removed=result.lines_removed,
                 removed_by_rule=dict(result.removed_by_rule), removed_samples=result.removed_samples,
                 replacement_chars=result.replacement_chars,
-                language=row.language, language_score=row.language_confidence,
+                language=language, language_score=language_score,
             )
             removed_by_rule.update(result.removed_by_rule)
             chars_before += result.chars_before
@@ -299,10 +306,7 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
     db.execute(delete(DocumentCuration).where(DocumentCuration.project_id == job.project_id))
     for start in range(0, len(rows), _INSERT_BATCH):
         db.execute(insert(DocumentCuration), rows[start : start + _INSERT_BATCH])
-    db.commit()
-    for old in list(storage.iter_keys(f"projects/{job.project_id}/curated/")):
-        if old != key:
-            storage.delete(old)
+    db.commit()  # the new verdicts are live from here on
 
     counts = Counter(s.status for s in states.values())
     reasons = Counter(r for s in states.values() if s.status == "rejected" for r in s.reasons)
@@ -328,6 +332,20 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
         f"{counts['rejected']} rejected",
         report,
     )
+    _remove_old_artifacts(storage, job.project_id, keep=key)
+
+
+def _remove_old_artifacts(storage: StorageBackend, project_id: str, keep: str) -> None:
+    """Best effort: the job has already succeeded, so a file that can't be deleted
+    right now (on Windows, one a reader still has open) is left for the next run,
+    which sweeps every curated artifact except its own."""
+    for old in list(storage.iter_keys(f"projects/{project_id}/curated/")):
+        if old == keep:
+            continue
+        try:
+            storage.delete(old)
+        except OSError as exc:
+            logger.warning("Could not remove old curated artifact %s (will retry next run): %s", old, exc)
 
 
 def _facts(state: DocState) -> DocFacts:

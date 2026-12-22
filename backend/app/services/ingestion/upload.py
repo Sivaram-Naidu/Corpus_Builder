@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import threading
+from pathlib import Path
 
 from fastapi import UploadFile
 from sqlalchemy import select
@@ -54,8 +56,37 @@ async def ingest_upload(
                 out.write(chunk)
 
         result = await run_in_threadpool(sniff_file, tmp_path, fmt, settings)
-        sha256 = digest.hexdigest()
+        # Database and storage work is blocking: keep it off the event loop.
+        return await run_in_threadpool(
+            _store_upload, db, project, storage, tmp_path,
+            file_id=file_id, filename=filename, extension=extension, fmt=fmt,
+            declared_mime=upload.content_type, size=size, sha256=digest.hexdigest(), result=result,
+        )
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
+
+# Serialises the duplicate check and the insert, so two simultaneous uploads of
+# the same content can't both be accepted.
+_STORE_LOCK = threading.Lock()
+
+
+def _store_upload(
+    db: Session,
+    project: Project,
+    storage: StorageBackend,
+    tmp_path: Path,
+    *,
+    file_id: str,
+    filename: str,
+    extension: str,
+    fmt: str,
+    declared_mime: str | None,
+    size: int,
+    sha256: str,
+    result,
+) -> SourceFile:
+    with _STORE_LOCK:
         duplicate = db.scalar(
             select(SourceFile).where(
                 SourceFile.project_id == project.id, SourceFile.sha256 == sha256
@@ -76,7 +107,7 @@ async def ingest_upload(
             original_filename=filename,
             extension=extension,
             format=fmt,
-            declared_mime_type=upload.content_type,
+            declared_mime_type=declared_mime,
             mime_type=result.mime_type,
             encoding=result.encoding,
             size_bytes=size,
@@ -86,8 +117,6 @@ async def ingest_upload(
             extraction_info={"validation": result.details} if result.details else {},
         )
         db.add(source)
-        db.flush()
-        logger.info("Stored upload %s (%s, %d bytes) as %s", filename, fmt, size, key)
-        return source
-    finally:
-        tmp_path.unlink(missing_ok=True)
+        db.commit()
+    logger.info("Stored upload %s (%s, %d bytes) as %s", filename, fmt, size, key)
+    return source

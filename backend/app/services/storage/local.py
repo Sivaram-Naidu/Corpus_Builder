@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -13,6 +14,20 @@ from typing import BinaryIO
 from app.core.exceptions import StorageError
 from app.services.storage.base import StorageBackend, validate_key
 from app.utils.ids import new_id
+
+# On Windows a file another thread has open (e.g. a document being read for the
+# API) cannot be replaced or deleted. Readers hold files for milliseconds, so a
+# short retry turns a spurious failure into a brief wait.
+_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.4, 0.5, 0.75) if os.name == "nt" else ()
+
+
+def _with_retry(action, *args) -> None:
+    for delay in _RETRY_DELAYS:
+        try:
+            return action(*args)
+        except PermissionError:
+            time.sleep(delay)
+    return action(*args)
 
 
 class LocalStorage(StorageBackend):
@@ -52,7 +67,7 @@ class LocalStorage(StorageBackend):
         try:
             with open(tmp, "wb") as fh:
                 yield fh
-            os.replace(tmp, dest)
+            _with_retry(os.replace, tmp, dest)
         finally:
             tmp.unlink(missing_ok=True)
 
@@ -81,4 +96,4 @@ class LocalStorage(StorageBackend):
         path = self._resolve(key)
         if "/raw/" in f"/{key}":
             raise ValueError("Raw uploads are immutable and cannot be deleted through storage.delete().")
-        path.unlink(missing_ok=True)
+        _with_retry(path.unlink, True)

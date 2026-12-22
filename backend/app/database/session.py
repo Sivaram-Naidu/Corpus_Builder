@@ -3,6 +3,8 @@ while background jobs write."""
 
 from __future__ import annotations
 
+import logging
+
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -73,4 +75,19 @@ def get_db() -> Iterator[Session]:
 def init_db() -> None:
     from app.models import Base
 
-    Base.metadata.create_all(get_engine())
+    engine = get_engine()
+    Base.metadata.create_all(engine)
+    # At most one queued/running job per project, enforced by the database so two
+    # simultaneous requests can't both start one. (Added after the first release:
+    # created here, not in the model, so existing databases get it too.)
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_jobs_one_active_per_project "
+                "ON jobs(project_id) WHERE status IN ('queued', 'running')"
+            )
+    except Exception:  # pragma: no cover - only if an old crash left two active jobs
+        logging.getLogger(__name__).warning(
+            "Could not create the one-active-job-per-project index; the application check still applies.",
+            exc_info=True,
+        )

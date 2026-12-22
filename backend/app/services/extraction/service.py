@@ -14,17 +14,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, insert
+from sqlalchemy import delete, insert, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ExtractionError
-from app.models import Document, SourceFile
+from app.models import Document, DocumentCuration, SourceFile
 from app.schemas.document import ExtractedDocument
 from app.schemas.pipeline import ExtractionOptions
 from app.services.extraction.base import BaseExtractor, ExtractedUnit
 from app.services.extraction.registry import get_extractor
 from app.services.storage import StorageBackend, extraction_key
-from app.utils.ids import make_document_id, utcnow
+from app.utils.ids import make_document_id, new_id, utcnow
 from app.utils.text import detect_language, make_preview, split_long_text, word_count
 
 logger = logging.getLogger(__name__)
@@ -84,7 +84,7 @@ def extract_source_file(
     extractor: BaseExtractor | None = None,
 ) -> FileExtractionResult:
     extractor = extractor or get_extractor(source.format, options)
-    out_key = extraction_key(source.project_id, source.id)
+    out_key = extraction_key(source.project_id, source.id, job_id or new_id())
     result = FileExtractionResult(extractor.name, extractor.version, out_key)
     languages: Counter[str] = Counter()
     rows: list[dict[str, Any]] = []
@@ -168,6 +168,12 @@ def extract_source_file(
 
     result.languages = dict(languages.most_common())
     # Swap the index rows for this file in one short transaction (caller commits).
+    old_ids = select(Document.id).where(Document.source_file_id == source.id).scalar_subquery()
+    # Verdicts of this file's old documents go with them (FK cascade). Documents
+    # elsewhere marked as *duplicates of* them lose their verdict too: their
+    # original is no longer curated, so they must be judged again, not stay
+    # excluded from the kept set.
+    db.execute(delete(DocumentCuration).where(DocumentCuration.duplicate_of.in_(old_ids)))
     db.execute(delete(Document).where(Document.source_file_id == source.id))
     for start in range(0, len(rows), _INSERT_BATCH):
         db.execute(insert(Document), rows[start : start + _INSERT_BATCH])
@@ -176,6 +182,20 @@ def extract_source_file(
         result.document_count, result.total_chars, source.original_filename, extractor.name,
     )
     return result
+
+
+def remove_stale_extraction_artifacts(db: Session, storage: StorageBackend, source: SourceFile) -> None:
+    """Best effort, after the caller committed: delete this file's extraction
+    artifacts that no index row points to (older runs, or a run that failed)."""
+    live = set(db.scalars(select(Document.storage_key).where(Document.source_file_id == source.id).distinct()))
+    for key in list(storage.iter_keys(f"projects/{source.project_id}/extracted/")):
+        name = key.rsplit("/", 1)[-1]
+        if key in live or not (name == f"{source.id}.jsonl" or name.startswith(f"{source.id}.")):
+            continue
+        try:
+            storage.delete(key)
+        except OSError as exc:
+            logger.warning("Could not remove stale extraction artifact %s: %s", key, exc)
 
 
 def read_document_record(storage: StorageBackend, document: Document) -> ExtractedDocument:
