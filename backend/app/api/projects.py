@@ -5,7 +5,7 @@ import logging
 from typing import Literal
 
 from starlette.concurrency import run_in_threadpool
-from fastapi import APIRouter, Depends, File, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -24,6 +24,8 @@ from app.schemas.project import ProjectCreate, ProjectOut
 from app.schemas.scale import ScaleAdvice
 from app.services.ingestion.upload import ingest_upload
 from app.services.pipeline.runner import create_process_job
+from app.services.quality import project_quality
+from app.services.report import build_report, render_markdown, report_json
 from app.services.scale import project_scale
 from app.services.storage import get_storage
 
@@ -55,6 +57,25 @@ def get_project_scale(project_id: str, db: Session = Depends(get_db)) -> ScaleAd
     """Corpus size, and whether DataTrove (Phase 6) is now worth adding."""
     get_project_or_404(db, project_id)
     return ScaleAdvice(**project_scale(db, project_id))
+
+
+@router.get("/{project_id}/quality")
+def get_project_quality(project_id: str, db: Session = Depends(get_db)) -> dict:
+    """Quality overview: funnel, length/language/signal distributions, findings."""
+    get_project_or_404(db, project_id)
+    return project_quality(db, project_id)
+
+
+@router.get("/{project_id}/report")
+def download_report(project_id: str, format: Literal["md", "json"] = Query("md"),
+                    db: Session = Depends(get_db)) -> Response:
+    """Processing report: sources, jobs with settings and config hashes, results, datasets."""
+    project = get_project_or_404(db, project_id)
+    report = build_report(db, project)
+    safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in project.name.lower()).strip("-") or "project"
+    body, media = (render_markdown(report), "text/markdown") if format == "md" else (report_json(report), "application/json")
+    return Response(body, media_type=f"{media}; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{safe}-processing-report.{format}"'})
 
 
 @router.post("/{project_id}/upload", response_model=UploadResponse, status_code=status.HTTP_201_CREATED)

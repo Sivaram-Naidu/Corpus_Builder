@@ -11,6 +11,10 @@ class CorpusForgeError(Exception):
         self.message = message
 
 
+class JobCancelled(CorpusForgeError):
+    """Raised at a job's next checkpoint after someone asked to cancel it."""
+
+
 class NotFoundError(CorpusForgeError):
     status_code = 404
 

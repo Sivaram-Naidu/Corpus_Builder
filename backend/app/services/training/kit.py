@@ -37,6 +37,7 @@ from app.services.training.presets import (
 TEMPLATES = Path(__file__).resolve().parent / "templates"
 TRAINER_LABELS = {"mlx": "MLX LM on an Apple Silicon Mac", "unsloth": "Unsloth / TRL on an NVIDIA GPU"}
 KIND_LABELS = {"cpt": "continued pre-training", "sft": "instruction tuning (SFT)", "dpo": "preference tuning (DPO)"}
+LLAMA_CPP_REF = "v1.2.0"  # llama.cpp release used for GGUF conversion
 GGUF_NATIVE = ("llama", "mistral")  # mlx_lm.fuse --export-gguf supports only these
 
 
@@ -147,6 +148,14 @@ def plan(db: Session, ds: DatasetExport, req: TrainingKitRequest) -> Plan:
         eval_ds = db.get(DatasetExport, req.eval_dataset_id)
         if eval_ds is None or eval_ds.project_id != ds.project_id or eval_ds.format not in EVAL_FORMATS:
             raise ValidationFailed("The evaluation set must be an evaluation dataset of the same project.")
+        # Scores mean nothing if the model trained on the evaluation items: training builds leave
+        # them out only when built after the evaluation set, with "exclude held-out" on.
+        if ds.created_at < eval_ds.created_at:
+            warnings.append(f"This dataset was built before the evaluation set '{eval_ds.name}', so it may contain "
+                            "its items and scores would look better than they are. Rebuild the dataset first.")
+        elif not (ds.config or {}).get("exclude_held_out", True):
+            warnings.append(f"This dataset was built with evaluation items included, so it may overlap "
+                            f"'{eval_ds.name}'. Rebuild it with 'Leave out evaluation items' on.")
     return Plan(trainer, kind, model_id, family, preset.hf_model if preset else None, settings, warnings, eval_ds)
 
 
@@ -226,19 +235,22 @@ _MLX_SETUP = f"""cd "$(dirname "$0")"
 if [ "$(uname -s)" != "Darwin" ] || [ "$(uname -m)" != "arm64" ]; then
   echo "MLX LM needs an Apple Silicon Mac (M1 or newer)." >&2; exit 1
 fi
-pip_install() {{
-  if command -v uv >/dev/null 2>&1; then uv pip install --python .venv/bin/python "$@"; else .venv/bin/python -m pip install "$@"; fi
-}}
-if [ ! -x .venv/bin/python ]; then
-  if command -v uv >/dev/null 2>&1; then
-    uv venv .venv --python 3.12
-  else
-    PY="$(command -v python3.12 || command -v python3.13 || command -v python3.11 || true)"
-    [ -n "$PY" ] || {{ echo "Install Python 3.11+ or uv first: brew install uv" >&2; exit 1; }}
-    "$PY" -m venv .venv
+# make_env DIR PACKAGES...: a Python 3.11+ environment in DIR with PACKAGES installed.
+make_env() {{
+  local dir="$1"; shift
+  if [ ! -x "$dir/bin/python" ]; then
+    if command -v uv >/dev/null 2>&1; then
+      uv venv "$dir" --python 3.12
+    else
+      PY="$(command -v python3.12 || command -v python3.13 || command -v python3.11 || true)"
+      [ -n "$PY" ] || {{ echo "Install Python 3.11+ or uv first: brew install uv" >&2; exit 1; }}
+      "$PY" -m venv "$dir"
+    fi
   fi
-  pip_install "mlx-lm[train]=={MLX_LM_VERSION}"
-fi
+  if command -v uv >/dev/null 2>&1; then uv pip install --python "$dir/bin/python" "$@"; else "$dir/bin/python" -m pip install "$@"; fi
+}}
+# Installed again whenever missing, so an interrupted first install is repaired on the next run.
+[ -x .venv/bin/mlx_lm.lora ] || make_env .venv "mlx-lm[train]=={MLX_LM_VERSION}"
 """
 
 
@@ -254,10 +266,19 @@ def mlx_scripts(p: Plan, req: TrainingKitRequest) -> dict[str, str]:
                    "--dequantize --export-gguf --gguf-path model-f16.gguf\n"
                    "GGUF=fused_model/model-f16.gguf\n")
     else:  # mlx-lm exports GGUF only for Llama/Mistral; llama.cpp's converter handles the rest
+        # The converter pins an older transformers than mlx-lm needs, so it gets its own environment,
+        # and llama.cpp is pinned to a release. The base model's own tokenizer files replace the ones
+        # re-saved by fuse, so the converter's transformers version can read them.
         convert = (f'.venv/bin/mlx_lm.fuse --model "{model}" --adapter-path adapters --save-path fused_model --dequantize\n'
-                   "[ -d llama.cpp ] || git clone --depth 1 https://github.com/ggml-org/llama.cpp\n"
-                   "pip_install -r llama.cpp/requirements/requirements-convert_hf_to_gguf.txt\n"
-                   ".venv/bin/python llama.cpp/convert_hf_to_gguf.py fused_model --outfile model-f16.gguf --outtype f16\n"
+                   f"[ -d llama.cpp ] || git clone --depth 1 --branch {LLAMA_CPP_REF} https://github.com/ggml-org/llama.cpp\n"
+                   "[ -x .convert-venv/bin/python ] && .convert-venv/bin/python -c 'import gguf, transformers, torch' 2>/dev/null \\\n"
+                   "  || make_env .convert-venv -r llama.cpp/requirements/requirements-convert_hf_to_gguf.txt\n"
+                   f'.venv/bin/python - "{model}" <<\'PY\'\n'
+                   "import shutil, sys\nfrom pathlib import Path\nfrom huggingface_hub import snapshot_download\n"
+                   "src = Path(snapshot_download(sys.argv[1], allow_patterns=[\"tokenizer*\", \"special_tokens_map.json\", "
+                   "\"vocab.json\", \"merges.txt\", \"added_tokens.json\", \"chat_template.jinja\"]))\n"
+                   "for f in src.iterdir():\n    if f.is_file():\n        shutil.copy(f, Path(\"fused_model\") / f.name)\nPY\n"
+                   ".convert-venv/bin/python llama.cpp/convert_hf_to_gguf.py fused_model --outfile model-f16.gguf --outtype f16\n"
                    "GGUF=model-f16.gguf\n")
     files["export.sh"] = (header + "# Merge the LoRA adapter into the model, convert to GGUF and import into Ollama.\n"
                           + _MLX_SETUP + "[ -d adapters ] || { echo \"Train first: ./train.sh\" >&2; exit 1; }\n"
@@ -437,8 +458,10 @@ MLX LM is faster: rebuild the dataset for MLX LM and download an MLX kit instead
 With Unsloth, `train.py` writes a q4_K_M GGUF to `outputs/gguf/` and a `Modelfile`:
 `ollama create {req.model_name} -f Modelfile && ollama run {req.model_name}`.
 If the GGUF step fails (it compiles llama.cpp), the adapter in `outputs/adapter` is still saved. With
-`--backend hf`, the merged model is saved to `outputs/merged`; convert it with llama.cpp:
-`python llama.cpp/convert_hf_to_gguf.py outputs/merged --outfile model-f16.gguf --outtype f16`.
+`--backend hf`, the merged model is saved to `outputs/merged`; convert it with llama.cpp in a separate
+environment (its converter pins an older `transformers` than training needs):
+`git clone --depth 1 --branch {LLAMA_CPP_REF} https://github.com/ggml-org/llama.cpp`, `python -m venv convert-env && convert-env/bin/pip install -r llama.cpp/requirements/requirements-convert_hf_to_gguf.txt`, then
+`convert-env/bin/python llama.cpp/convert_hf_to_gguf.py outputs/merged --outfile model-f16.gguf --outtype f16`.
 """
     return head + body
 

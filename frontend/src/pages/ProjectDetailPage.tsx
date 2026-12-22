@@ -12,6 +12,7 @@ import { FileDropzone } from '../components/FileDropzone'
 import { FilesTable } from '../components/FilesTable'
 import { JobsTable } from '../components/JobsTable'
 import { PipelineStatus } from '../components/PipelineStatus'
+import { QualityCard } from '../components/QualityCard'
 import { ScaleNotice } from '../components/ScaleNotice'
 import { SyntheticCard } from '../components/SyntheticCard'
 import { Button, Card, CardHeader, EmptyState, ErrorBanner, PageHeader, ProgressBar, Spinner, Toggle } from '../components/ui'
@@ -321,6 +322,8 @@ export function ProjectDetailPage() {
           onBuild={startDataset}
           onError={setActionError}
         />
+
+        <QualityCard projectId={projectId} refreshKey={docsRefreshKey * 1000 + syntheticKey} />
 
         <Card>
           <CardHeader title="Source files" description="Original uploads with validation and extraction status." />

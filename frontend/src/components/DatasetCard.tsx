@@ -69,14 +69,8 @@ export function DatasetCard({ projectId, value, onChange, system, busy, starting
   const setFormat = (format: DatasetFormat) =>
     value && onChange({ ...value, format, synthetic: format === 'cpt_text' ? 'none' : value.synthetic })
   const approved = synthetic.data?.by_status.approved ?? 0
-  // Preference rows need a correction; the summary counts approved pairs, so fetch the corrected ones.
-  const corrected = useApi(
-    () => (kind === 'dpo' ? api.listPairs(projectId, { status: 'approved', limit: 200 }) : Promise.resolve(null)),
-    [projectId, refreshKey, syntheticKey, kind],
-  )
-  const usable = kind === 'dpo'
-    ? (corrected.data?.items.filter((p) => p.original_answer !== null).length ?? 0)
-    : approved
+  // Preference rows need a correction (the reviewer's edit is 'chosen', the original 'rejected').
+  const usable = kind === 'dpo' ? (synthetic.data?.corrected_approved ?? 0) : approved
   const heldOut = (datasets.data ?? []).filter((d) => d.format === 'eval_qa').length
 
   const remove = async (ds: DatasetSummary) => {

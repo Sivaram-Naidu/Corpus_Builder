@@ -135,7 +135,7 @@ backend/scripts/           setup_engine.py
 tests/                     pytest suite + sample-file generators
 ```
 
-### Data flow (Phases 1–7)
+### Data flow (Phases 1–8)
 
 ```
 Upload ──► validate (extension, declared MIME, magic bytes, ZIP inspection, size)
@@ -232,7 +232,7 @@ Document IDs are deterministic (`source file + extractor + sequence`), so re-run
 
 ---
 
-## API (Phases 1–7)
+## API (Phases 1–8)
 
 | Method | Path | Description |
 |---|---|---|
@@ -244,6 +244,9 @@ Document IDs are deterministic (`source file + extractor + sequence`), so re-run
 | `POST` | `/api/projects/{id}/process` | Start a background processing job. Body: `{file_ids?, reprocess?, extraction?: {...}}` |
 | `GET` | `/api/projects/{id}/jobs` | Job history |
 | `GET` | `/api/jobs`, `/api/jobs/{id}` | Job status, per-stage status/stats, full config + hash |
+| `POST` | `/api/jobs/{id}/cancel` | Stop a queued or running job at its next checkpoint (next file or document); finished work is kept |
+| `GET` | `/api/projects/{id}/quality` | Quality overview: pipeline funnel, kept-length histogram, languages, rejections by rule, quality-signal quantiles, synthetic-pair scores, datasets, plain-language findings |
+| `GET` | `/api/projects/{id}/report?format=md\|json` | Processing report download: sources with SHA-256, every job with engine, settings, config hash and timing, curation results, datasets with hold-outs, findings. Credentials are never included |
 | `POST` | `/api/projects/{id}/curate` | Start a curation job. Body: `{engine?: auto/dpk/native, cleaning?, dedup?, filtering?}` (defaults in `/api/system/info`) |
 | `GET` | `/api/projects/{id}/curation` | Kept / duplicate / rejected counts, rejections per rule, cleaning stats, skipped steps |
 | `POST` | `/api/projects/{id}/datasets` | Start a dataset build. Body: `{name, format: cpt_text/sft_messages/sft_prompt_completion/sft_alpaca, target: mlx/hf/openai, source: curated/extracted, chunk_chars, system_prompt, fields, validation_fraction, test_fraction, seed, dedupe_rows}` |
@@ -338,7 +341,7 @@ Environment variables (or `backend/.env`), all prefixed with `CORPUSFORGE_`:
 
 ## Background jobs
 
-Jobs are persisted in SQLite, and the executor only receives a job ID. The default `ThreadPoolJobQueue` needs no extra infrastructure and works on Windows. A Celery or RQ implementation can be dropped in behind `workers.job_queue.JobQueue` for multi-node deployments. Jobs interrupted by a server restart are marked failed on startup.
+Jobs are persisted in SQLite, and the executor only receives a job ID. The default `ThreadPoolJobQueue` needs no extra infrastructure and works on Windows. A Celery or RQ implementation can be dropped in behind `workers.job_queue.JobQueue` for multi-node deployments. Jobs interrupted by a server restart are marked failed on startup. A running job can be cancelled from the project page (or `POST /api/jobs/{id}/cancel`): it stops at its next checkpoint; files already extracted stay extracted, and synthetic pairs from documents already finished are kept for review.
 
 ---
 
@@ -369,4 +372,4 @@ Updated for the framework-orchestration architecture (see [docs/ARCHITECTURE.md]
 | 5 | DPO (real preference sources only) and evaluation datasets, held out of training builds | ✅ Done |
 | 6 | **DataTrove** as an optional large-scale engine | Deferred: CorpusForge suggests it when a project grows past ~2 GB of text, 500k documents or a 1-hour curation |
 | 7 | Training hand-off: **MLX LM** configs for Apple Silicon Macs and **Unsloth** configs for NVIDIA GPUs (local or cloud); fuse/convert steps to run the result in Ollama / LM Studio; evaluation scripts | ✅ Done |
-| 8 | Quality dashboard, processing report download, hardening, docs | Next |
+| 8 | Quality dashboard, processing report download, hardening (job cancel, review fixes), docs | ✅ Done |

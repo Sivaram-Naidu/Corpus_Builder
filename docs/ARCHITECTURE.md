@@ -425,3 +425,53 @@ CorpusForge stops at the data: it does not train (this laptop has no usable GPU)
   - No overflow at phone width.
   - The Phase 6 notice appears on the dashboard and the project page with a lowered threshold.
 - **Not verified here:** the Unsloth code path itself (needs an NVIDIA GPU; run the Colab notebook's 5-step smoke test first).
+
+
+## Phase 8: quality overview, processing report, hardening (Dec 2026)
+
+- **Quality overview** (`services/quality.py`, `GET /projects/{id}/quality`, Quality card on the project page):
+  - Computed only from stored results; nothing is re-run.
+  - Charts: pipeline funnel, kept-document length histogram, languages with mean detection confidence, rejections by rule, quality-signal quantiles (kept vs rejected; signals sampled up to 20,000 rows), synthetic judge-score histogram.
+  - Findings come from fixed thresholds, listed at the top of the module. Examples: half the documents rejected, one rule rejecting 30%, uncertain language on 20%, datasets older than the last curation or the evaluation set, pairs awaiting review, a DataTrove-sized corpus.
+  - Chart styling: single-series charts in indigo-600, checked with the dataviz palette validator on white. Values are in text colours, every chart has a table view, and the hover readout is also exposed to screen readers.
+- **Processing report** (`services/report.py`, `GET /projects/{id}/report?format=md|json`):
+  - Contents: sources with SHA-256; every job with type, status, timing, app version, config hash, full config and stages; engines and versions; datasets with config hashes, warnings, skips and hold-outs; synthetic models used; the quality overview.
+  - Credentials: job configs never store API keys. As a second guard, any config key that looks like a credential is replaced with `[redacted]`, and a test plants a key to prove it never appears.
+- **Job cancel** (`POST /jobs/{id}/cancel`, Cancel button on the running job):
+  - Mechanism: a `cancel_requested` flag. `JobTracker` checks it at every progress/stage checkpoint and raises `JobCancelled`, which kills an engine subprocess through `run_worker`'s existing cleanup.
+  - Extraction stops before the next file. Files already extracted keep their results; none is left `processing`.
+  - Synthetic generation stops when the current document finishes and stores the pairs already written. The worker flushes them per document, and a cut-off last line is ignored. One request for the next document may already be out when the stop lands.
+  - Cancelled jobs are `failed` with `cancel_requested`, and the UI shows them as "Cancelled".
+- **Training kits on the Integrations page:** the old "Unsloth: planned" entry was wrong after Phase 7. It is now "Training kits: MLX LM & Unsloth/TRL" (mode `generated-kit`), saying where the kits can run.
+
+### Fixes from the Phase 5–7 review
+
+A separate review of `b24fe0c..f823c48` reported 9 issues. Each was checked against the code before changing anything.
+
+**Fixed:**
+
+| Issue | Fix |
+|---|---|
+| An evaluation set built from synthetic pairs held out their whole source documents, dropping unrelated training rows. | Only the pairs are held out now. |
+| UltraFeedback-style rows (explicit `prompt` plus full chosen/rejected conversations) were all skipped. | The shared opening turns are always removed. |
+| Anthropic HH transcripts became one flattened user message in the conversational format, and a shared "Assistant:" inside an answer could move the cut. | Transcripts are parsed into turns. The standard format keeps the original prompt text. |
+| A training kit could bundle an evaluation set its dataset overlaps. | The plan warns. |
+| The corrected-pair count read one 200-pair page. | `corrected_approved` is counted on the server. |
+| The kit dialog kept a stale plan when switching to a custom model. | Cleared. |
+| An interrupted first `mlx-lm` install was never retried. | Scripts check for the program, not the folder. |
+| The DataTrove duration reason described the previous curation. | Uses this run. Runs completed with errors now count. |
+| The dashboard ran per-project queries. | Grouped pre-filter. |
+
+**Not changed:**
+- **"MLX needs a validation set": wrong for mlx-lm 0.32.2.** A missing set only warns, and the training loop skips evaluation on an empty one (checked in its source).
+- **"Hold-out lost on re-extraction": can't happen.** Document ids are stable across re-processing, which `test_api` proves, and identical re-uploads are rejected. Hold-outs are now also matched by source SHA-256 + position as a safeguard.
+
+### GGUF export on the Mac (found by the macOS CI job)
+
+- **Problem:** the first macOS run of the MLX kit failed in `export.sh`. llama.cpp's converter requirements pin `transformers==4.57.6`, but mlx-lm 0.32.2 needs `transformers>=5.7`. Installing them into the kit's `.venv` downgraded mlx-lm's dependency, and the converter then failed reading the tokenizer that `mlx_lm.fuse` had re-saved.
+- **Fix:**
+  - The converter gets its own environment (`.convert-venv`).
+  - llama.cpp is pinned to release `v1.2.0` (`LLAMA_CPP_REF`).
+  - The base model's own tokenizer files are copied into `fused_model` before converting.
+  - The Unsloth kit's manual conversion advice says the same.
+- **CI:** the job now runs each MLX step separately and reports the last 25 log lines on failure. Its sample model is `mlx-community/Qwen3-0.6B-4bit`, which takes the llama.cpp route that the Qwen presets use. Llama/Mistral presets use `mlx_lm.fuse --export-gguf`, which did not change.

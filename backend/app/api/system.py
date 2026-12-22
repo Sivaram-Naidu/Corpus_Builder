@@ -107,9 +107,20 @@ def dashboard_stats(db: Session = Depends(get_db)) -> DashboardStats:
 
 
 def _scale_suggestions(db: Session) -> list[ScaleSuggestion]:
+    """Projects past a DataTrove threshold. Two grouped queries pick the candidates, so the
+    dashboard does not run per-project queries for every project."""
+    settings = get_settings()
+    candidates = {pid for pid, docs, chars in db.execute(
+        select(Document.project_id, func.count(Document.id), func.coalesce(func.sum(Document.char_count), 0))
+        .group_by(Document.project_id))
+        if docs >= settings.scale_suggest_documents or chars >= settings.scale_suggest_chars}
+    for pid, started, finished in db.execute(select(Job.project_id, Job.started_at, Job.finished_at).where(
+            Job.job_type == "curate", Job.started_at.is_not(None), Job.finished_at.is_not(None))):
+        if (finished - started).total_seconds() >= settings.scale_suggest_curation_seconds:
+            candidates.add(pid)
     out = []
-    for project_id, name in db.execute(select(Project.id, Project.name)).all():
-        scale = project_scale(db, project_id)
+    for project_id, name in db.execute(select(Project.id, Project.name).where(Project.id.in_(candidates))).all():
+        scale = project_scale(db, project_id)  # confirms with the latest curation only
         if scale["suggest_datatrove"]:
             out.append(ScaleSuggestion(project_id=project_id, project_name=name, reasons=scale["reasons"]))
     return out

@@ -26,8 +26,9 @@ def _fmt_chars(n: int) -> str:
     return f"{n / GB:.1f} GB" if n >= GB / 10 else f"{n / 1_000_000:.0f} MB"
 
 
-def project_scale(db: Session, project_id: str) -> dict[str, Any]:
-    """Size metrics and, past a threshold, a DataTrove suggestion for one project."""
+def project_scale(db: Session, project_id: str, current_curation_seconds: float | None = None) -> dict[str, Any]:
+    """Size metrics and, past a threshold, a DataTrove suggestion for one project.
+    `current_curation_seconds` is the duration of a curation finishing right now (not yet stored)."""
     settings = get_settings()
     docs, chars = db.execute(
         select(func.count(Document.id), func.coalesce(func.sum(Document.char_count), 0))
@@ -35,11 +36,14 @@ def project_scale(db: Session, project_id: str) -> dict[str, Any]:
     ).one()
     docs, chars = int(docs), int(chars)
     last = db.scalars(
-        select(Job).where(Job.project_id == project_id, Job.job_type == "curate", Job.status == "completed",
+        select(Job).where(Job.project_id == project_id, Job.job_type == "curate",
+                          Job.status.in_(("completed", "completed_with_errors")),
                           Job.started_at.is_not(None), Job.finished_at.is_not(None))
         .order_by(Job.finished_at.desc()).limit(1)
     ).first()
     curation_seconds = (last.finished_at - last.started_at).total_seconds() if last else None
+    if current_curation_seconds is not None:
+        curation_seconds = current_curation_seconds
 
     reasons: list[str] = []
     if chars >= settings.scale_suggest_chars:

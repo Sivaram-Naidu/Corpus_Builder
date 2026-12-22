@@ -9,7 +9,9 @@ framework as working."""
 from __future__ import annotations
 
 import importlib.metadata
+import platform
 import shutil
+import sys
 from dataclasses import dataclass
 
 from app.integrations.base import FrameworkStatus
@@ -45,17 +47,6 @@ PLANNED: tuple[PlannedFramework, ...] = (
         env_name="datatrove",
         note="Optional large-scale engine; only used where it beats the DPK transforms.",
     ),
-    PlannedFramework(
-        name="unsloth",
-        display_name="Unsloth",
-        package="unsloth",
-        stages=("training",),
-        phase="Phase 7",
-        docs_url="https://github.com/unslothai/unsloth",
-        install_hint="See https://unsloth.ai/docs (requires an NVIDIA GPU with CUDA)",
-        env_name="unsloth",
-        note="Downstream training only. CorpusForge first exports Unsloth-compatible datasets.",
-    ),
 )
 
 
@@ -76,11 +67,6 @@ def _planned_status(fw: PlannedFramework) -> FrameworkStatus:
             pass
     details: dict[str, object] = {}
     message = f"Not integrated yet (planned for {fw.phase})."
-    if fw.name == "unsloth":
-        has_nvidia = shutil.which("nvidia-smi") is not None
-        details["nvidia_gpu_detected"] = has_nvidia
-        if not has_nvidia:
-            message += " No NVIDIA GPU detected on this machine, so local training is not possible here."
     return FrameworkStatus(
         name=fw.name,
         display_name=fw.display_name,
@@ -94,6 +80,33 @@ def _planned_status(fw: PlannedFramework) -> FrameworkStatus:
         docs_url=fw.docs_url,
         phase=fw.phase,
         details=details,
+    )
+
+
+def training_kits_status() -> FrameworkStatus:
+    """Phase 7: CorpusForge writes training kits; the training itself runs where the GPU is."""
+    from app.services.training.presets import MLX_LM_VERSION
+
+    has_nvidia = shutil.which("nvidia-smi") is not None
+    apple_silicon = sys.platform == "darwin" and platform.machine() == "arm64"
+    here = ("This machine can run MLX kits." if apple_silicon else
+            "This machine can run Unsloth kits." if has_nvidia else
+            "This machine has no NVIDIA GPU and is not an Apple Silicon Mac: run kits on a Mac, a GPU machine or Colab.")
+    return FrameworkStatus(
+        name="training_kits",
+        display_name="Training kits: MLX LM & Unsloth/TRL",
+        available=True,
+        integrated=True,
+        mode="generated-kit",
+        version=f"MLX LM {MLX_LM_VERSION}",
+        stages=["training_handoff"],
+        message=("Writes a ready-to-run kit per dataset: MLX LM LoRA configs and scripts for Apple Silicon Macs, "
+                 "Unsloth/TRL scripts and a Colab notebook for NVIDIA GPUs, GGUF export for Ollama and evaluation. "
+                 "Nothing is installed here; each kit installs its trainer where it runs. " + here),
+        install_hint=None,
+        docs_url="https://github.com/ml-explore/mlx-lm",
+        phase="Phase 7",
+        details={"nvidia_gpu_detected": has_nvidia, "apple_silicon": apple_silicon},
     )
 
 
@@ -125,6 +138,7 @@ def all_framework_statuses(refresh: bool = False) -> list[FrameworkStatus]:
         get_dpk_adapter().status(refresh=refresh),
         hf_datasets_status(),
         get_sdk_adapter().status(refresh=refresh),
+        training_kits_status(),
     ]
     statuses.extend(_cached_planned(refresh))
     return statuses

@@ -99,6 +99,7 @@ export interface Job {
   stages: JobStage[]
   result: Record<string, unknown>
   app_version: string
+  cancel_requested?: boolean
   created_at: string
   started_at: string | null
   finished_at: string | null
@@ -312,7 +313,7 @@ export interface FrameworkStatus {
   display_name: string
   available: boolean
   integrated: boolean
-  mode: 'in-process' | 'isolated-env' | 'not-installed'
+  mode: 'in-process' | 'isolated-env' | 'not-installed' | 'generated-kit'
   version: string | null
   stages: string[]
   message: string | null
@@ -497,6 +498,7 @@ export interface SyntheticSummary {
   average_rating: number | null
   unrated: number
   documents: number
+  corrected_approved: number
   last_job_id: string | null
   last_generated_at: string | null
 }
@@ -566,4 +568,27 @@ export interface TrainingPlan {
   files: string[]
   warnings: string[]
   config_preview: string
+}
+
+// Phase 8: quality overview and processing report
+export type FindingSeverity = 'critical' | 'warning' | 'info' | 'good'
+export interface QualityFinding { severity: FindingSeverity; title: string; detail: string }
+export interface CountBin { label: string; count: number }
+export interface SignalQuantiles { n: number; p10: number; median: number; p90: number }
+export interface ProjectQuality {
+  funnel: { stage: string; count: number }[]
+  curated: boolean
+  totals: {
+    files: number; documents: number; characters: number; kept: number; duplicates: number; rejected: number
+    not_curated: number; kept_characters: number; lines_removed: number
+  }
+  lengths: { histogram: CountBin[]; median: number; p95: number }
+  languages: { language: string; count: number; mean_score: number }[]
+  rejected_by_rule: { id: string; label: string; count: number }[]
+  duplicates_by_method: Record<string, number>
+  signals: { signal: string; kept: SignalQuantiles | null; rejected: SignalQuantiles | null }[]
+  synthetic: { by_status: Record<string, number>; rated: number; mean_rating: number | null; rating_histogram: CountBin[] }
+  datasets: { id: string; name: string; format: string; format_label: string; target: string; rows: number
+              created_at: string; est_tokens: number; warnings: number }[]
+  findings: QualityFinding[]
 }

@@ -42,7 +42,7 @@ export function TrainingKitModal({ dataset, evalSets, onClose }: Props) {
 
   // Re-plan (server-side, from the dataset's real statistics) whenever an option changes.
   useEffect(() => {
-    if (custom && !req.base_model) return
+    if (custom && !req.base_model) { setPlan(null); setPlanError(null); return }  // nothing to plan yet
     let live = true
     const timer = setTimeout(() => {
       api.trainingPlan(dataset.id, req)

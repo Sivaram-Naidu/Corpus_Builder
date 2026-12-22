@@ -99,18 +99,31 @@ jobs:
 
       - name: Generate sample kits through the API
         working-directory: backend
-        run: .venv/bin/python scripts/make_sample_kit.py --out "$RUNNER_TEMP/kits"
+        run: .venv/bin/python scripts/make_sample_kit.py --out "$RUNNER_TEMP/kits" --mlx-model mlx-community/Qwen3-0.6B-4bit
 
-      - name: MLX kit - train, generate, evaluate, export
+      # Each step tees its output; on failure the last lines become a public annotation.
+      - name: MLX kit - train
         working-directory: ${{ runner.temp }}/kits/sft-mlx-kit
         run: |
-          ./train.sh --iters 6 --steps-per-eval 3 --save-every 3
+          ./train.sh --iters 6 --steps-per-eval 3 --save-every 3 2>&1 | tee step.log || { echo "::error title=MLX train::$(tail -25 step.log | sed -e ':a' -e 'N' -e '$!ba' -e 's/%/%25/g;s/\r//g;s/\n/%0A/g')"; exit 1; }
           test -f adapters/adapters.safetensors
-          .venv/bin/mlx_lm.generate --model mlx-community/SmolLM2-135M-Instruct --adapter-path adapters \
-            --prompt "What does sample service 1 store?" --max-tokens 30
-          ./evaluate.sh --limit 2 --max-tokens 30
+
+      - name: MLX kit - generate with the adapter
+        working-directory: ${{ runner.temp }}/kits/sft-mlx-kit
+        run: |
+          .venv/bin/mlx_lm.generate --model mlx-community/Qwen3-0.6B-4bit --adapter-path adapters \
+            --prompt "What does sample service 1 store?" --max-tokens 30 2>&1 | tee step.log || { echo "::error title=MLX generate::$(tail -25 step.log | sed -e ':a' -e 'N' -e '$!ba' -e 's/%/%25/g;s/\r//g;s/\n/%0A/g')"; exit 1; }
+
+      - name: MLX kit - evaluate
+        working-directory: ${{ runner.temp }}/kits/sft-mlx-kit
+        run: |
+          ./evaluate.sh --limit 2 --max-tokens 30 2>&1 | tee step.log || { echo "::error title=MLX evaluate::$(tail -25 step.log | sed -e ':a' -e 'N' -e '$!ba' -e 's/%/%25/g;s/\r//g;s/\n/%0A/g')"; exit 1; }
           test -f results/tuned_summary.json
-          ./export.sh
+
+      - name: MLX kit - export to GGUF
+        working-directory: ${{ runner.temp }}/kits/sft-mlx-kit
+        run: |
+          ./export.sh 2>&1 | tee step.log || { echo "::error title=MLX export::$(tail -25 step.log | sed -e ':a' -e 'N' -e '$!ba' -e 's/%/%25/g;s/\r//g;s/\n/%0A/g')"; exit 1; }
           test -f model-f16.gguf && test -f Modelfile
 
       - name: Unsloth kits on CPU (plain TRL route) - SFT and DPO
@@ -118,6 +131,7 @@ jobs:
         run: |
           uv venv trl-env --python 3.12
           uv pip install --python trl-env/bin/python -r sft-unsloth-kit/requirements-hf.txt
-          (cd sft-unsloth-kit && ../trl-env/bin/python train.py --backend hf --max-steps 2 --no-export && test -f outputs/adapter/adapter_model.safetensors)
-          (cd sft-unsloth-kit && ../trl-env/bin/python evaluate.py --backend hf --model HuggingFaceTB/SmolLM2-135M-Instruct --adapter outputs/adapter --limit 2 --max-tokens 20)
-          (cd dpo-unsloth-kit && ../trl-env/bin/python train.py --backend hf --max-steps 2 --no-export && test -f outputs/adapter/adapter_model.safetensors)
+          run() { "$@" 2>&1 | tee -a step.log || { echo "::error title=TRL route::$(tail -25 step.log | sed -e ':a' -e 'N' -e '$!ba' -e 's/%/%25/g;s/\r//g;s/\n/%0A/g')"; exit 1; }; }
+          (cd sft-unsloth-kit && run ../trl-env/bin/python train.py --backend hf --max-steps 2 --no-export && test -f outputs/adapter/adapter_model.safetensors)
+          (cd sft-unsloth-kit && run ../trl-env/bin/python evaluate.py --backend hf --model HuggingFaceTB/SmolLM2-135M-Instruct --adapter outputs/adapter --limit 2 --max-tokens 20)
+          (cd dpo-unsloth-kit && run ../trl-env/bin/python train.py --backend hf --max-steps 2 --no-export && test -f outputs/adapter/adapter_model.safetensors)

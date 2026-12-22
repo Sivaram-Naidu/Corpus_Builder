@@ -329,7 +329,8 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
     }
     message = (f"Kept {counts['kept']} of {len(order)} document(s): {counts['duplicate']} duplicate(s), "
                f"{counts['rejected']} rejected")
-    scale = project_scale(db, job.project_id)
+    elapsed = (utcnow() - job.started_at).total_seconds() if job.started_at else None
+    scale = project_scale(db, job.project_id, current_curation_seconds=elapsed)  # this run, not the previous one
     if scale["suggest_datatrove"]:  # Phase 6 was skipped on purpose; say when it would help
         report["scale_advice"] = scale["reasons"]
         message += ". Large corpus: consider DataTrove (Phase 6)"

@@ -61,15 +61,41 @@ def _approved_pairs(db: Session, project_id: str, preference_only: bool = False)
 
 
 def held_out(db: Session, project_id: str) -> tuple[set[str], set[str]]:
-    """Documents and synthetic pairs used by this project's evaluation sets."""
+    """Documents and synthetic pairs used by this project's evaluation sets.
+
+    Documents are matched by their source file's SHA-256 and position in it, not
+    only by id: re-extracting or re-uploading a file creates new document ids, and
+    its evaluation items must stay out of training anyway. Pair ids survive
+    re-processing, so they are matched directly."""
     docs: set[str] = set()
     pairs: set[str] = set()
+    sources: set[tuple[str, int]] = set()
     for report in db.scalars(select(DatasetExport.report).where(
             DatasetExport.project_id == project_id, DatasetExport.format.in_(EVAL_FORMATS))):
         held = (report or {}).get("held_out", {})
         docs.update(held.get("document_ids", []))
         pairs.update(held.get("pair_ids", []))
+        sources.update((sha, seq) for sha, seq in held.get("sources", []))
+    if sources:
+        for doc_id, sha, seq in db.execute(
+                select(Document.id, SourceFile.sha256, Document.sequence)
+                .join(SourceFile, Document.source_file_id == SourceFile.id)
+                .where(Document.project_id == project_id)):
+            if (sha, seq) in sources:
+                docs.add(doc_id)
     return docs, pairs
+
+
+def _held_sources(db: Session, document_ids: set[str]) -> list[list[Any]]:
+    """[sha256, sequence] of each document, the identity that survives re-extraction."""
+    if not document_ids:
+        return []
+    ids, found = sorted(document_ids), []
+    for start in range(0, len(ids), 500):  # stay under SQLite's bound-parameter limit
+        found += db.execute(select(SourceFile.sha256, Document.sequence)
+                            .join(SourceFile, Document.source_file_id == SourceFile.id)
+                            .where(Document.id.in_(ids[start:start + 500]))).all()
+    return sorted([sha, seq] for sha, seq in found)
 
 
 def _source_label(request: DatasetRequest) -> str:
@@ -289,8 +315,12 @@ def _execute(db: Session, job: Job, tracker: JobTracker, storage: StorageBackend
         "detected_fields": result.detected_fields,
     }
     if is_eval:
+        # A synthetic row's group is its source document; hold out only the pair itself, not
+        # that whole document (its other rows and pairs are not evaluation items).
+        doc_ids = {r.document_id for r in result.rows if not r.synthetic_pair_id}
         context["held_out"] = {
-            "document_ids": sorted({r.document_id for r in result.rows if not r.document_id.startswith("synthetic:")}),
+            "document_ids": sorted(doc_ids),
+            "sources": _held_sources(db, doc_ids),
             "pair_ids": sorted({r.synthetic_pair_id for r in result.rows if r.synthetic_pair_id}),
         }
     output = validate_and_export(splits, request, folder, context)

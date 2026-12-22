@@ -1,8 +1,10 @@
+import { useEffect, useState } from 'react'
 import { CircleCheck, CircleDashed, CircleX, Clock, LoaderCircle, TriangleAlert } from 'lucide-react'
 import type { Job, JobStage } from '../types'
+import { api, errorMessage } from '../services/api'
 import { formatDuration } from '../utils/format'
 import { ProgressBar, cx } from './ui'
-import { StatusBadge } from './StatusBadge'
+import { StatusBadge, jobStatus } from './StatusBadge'
 
 /** The full target pipeline and the framework mapped to each stage.
  *  Stages not yet implemented are shown as upcoming. */
@@ -78,6 +80,20 @@ export function PipelineStatus({
     [...(extractionJob?.stages ?? []), ...(curationJob?.stages ?? []), ...(datasetJob?.stages ?? [])].map((s) => [s.name, s]),
   )
   const active = job && (job.status === 'queued' || job.status === 'running')
+  const [cancelling, setCancelling] = useState(false)
+  const [cancelError, setCancelError] = useState<string | null>(null)
+  const cancel = async () => {
+    if (!job) return
+    setCancelling(true)
+    setCancelError(null)
+    try {
+      await api.cancelJob(job.id)
+    } catch (e) {
+      setCancelError(errorMessage(e))
+      setCancelling(false)
+    }
+  }
+  useEffect(() => { if (!active) setCancelling(false) }, [active])
 
   return (
     <div>
@@ -85,13 +101,27 @@ export function PipelineStatus({
         <div className="mb-4">
           <div className="mb-1.5 flex items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2">
-              <StatusBadge status={job.status} />
-              <span className="text-slate-500">{job.message}</span>
+              <StatusBadge status={jobStatus(job)} />
+              {jobStatus(job) !== 'failed' && <span className="text-slate-500">{job.message}</span>}
             </div>
-            <span className="text-slate-400">{Math.round(job.progress * 100)}%</span>
+            <div className="flex items-center gap-3">
+              <span className="text-slate-400">{Math.round(job.progress * 100)}%</span>
+              {active && (
+                <button
+                  type="button"
+                  onClick={cancel}
+                  disabled={cancelling || job.cancel_requested}
+                  className="rounded-md border border-slate-300 bg-white px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-50 disabled:text-slate-400"
+                  title="Stops at the next file or document; finished work is kept"
+                >
+                  {cancelling || job.cancel_requested ? 'Cancelling…' : 'Cancel'}
+                </button>
+              )}
+            </div>
           </div>
           {active && <ProgressBar value={job.progress} />}
-          {job.error && <p className="mt-2 text-xs text-red-600">{job.error}</p>}
+          {job.error && jobStatus(job) === 'failed' && <p className="mt-2 text-xs text-red-600">{job.error}</p>}
+          {cancelError && <p className="mt-2 text-xs text-red-600">{cancelError}</p>}
         </div>
       )}
       <ol className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">

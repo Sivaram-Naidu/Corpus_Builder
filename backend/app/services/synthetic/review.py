@@ -54,12 +54,14 @@ def summary(db: Session, project_id: str) -> SyntheticSummary:
         func.sum(case((SyntheticPair.rating.is_(None), 1), else_=0)),
         func.count(func.distinct(SyntheticPair.document_id)),
     ).where(base)).one()
+    corrected = db.scalar(select(func.count()).where(
+        base, SyntheticPair.status == "approved", SyntheticPair.original_answer.is_not(None))) or 0
     last = db.execute(select(Job.id, Job.finished_at).where(
         Job.project_id == project_id, Job.job_type == "synthetic").order_by(Job.created_at.desc()).limit(1)).first()
     return SyntheticSummary(
         total=sum(by_status.values()), by_status={s: by_status.get(s, 0) for s in ("pending", "approved", "rejected")},
         by_kind=by_kind, average_rating=round(avg, 2) if avg is not None else None, unrated=unrated or 0,
-        documents=docs or 0, last_job_id=last[0] if last else None, last_generated_at=last[1] if last else None,
+        documents=docs or 0, corrected_approved=corrected, last_job_id=last[0] if last else None, last_generated_at=last[1] if last else None,
     )
 
 

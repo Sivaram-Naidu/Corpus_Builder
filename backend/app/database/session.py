@@ -98,6 +98,7 @@ def init_db() -> None:
 # table, so add them here (SQLite ADD COLUMN; nullable, no default needed).
 _LATER_COLUMNS: dict[str, dict[str, str]] = {
     "synthetic_pairs": {"original_answer": "TEXT", "original_reasoning": "TEXT"},  # Phase 5
+    "jobs": {"cancel_requested": "BOOLEAN NOT NULL DEFAULT 0"},  # Phase 8
 }
 
 

@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.enums import ACTIVE_JOB_STATUSES, FileStatus, JobStatus, StageStatus
-from app.core.exceptions import ConflictError, CorpusForgeError, NotFoundError, ValidationFailed
+from app.core.exceptions import ConflictError, CorpusForgeError, JobCancelled, NotFoundError, ValidationFailed
 from app.database.session import session_scope
 from app.models import Job, Project, SourceFile
 from app.schemas.pipeline import ExtractionOptions, ProcessRequest
@@ -139,7 +139,10 @@ def run_process_job(job_id: str) -> None:
         try:
             _execute(db, job, tracker, storage)
         except Exception as exc:
-            logger.exception("Job %s failed", job_id)
+            if isinstance(exc, JobCancelled):
+                logger.info("Job %s cancelled", job_id)
+            else:
+                logger.exception("Job %s failed", job_id)
             db.rollback()
             job = db.get(Job, job_id)
             if job is not None:
@@ -150,8 +153,9 @@ def run_process_job(job_id: str) -> None:
                     SourceFile.status == FileStatus.PROCESSING,
                 )):
                     source.status = FileStatus.FAILED
-                    source.error = "Processing stopped because the job failed. Run processing again."
-                JobTracker(db, job).fail(f"Unexpected error: {type(exc).__name__}: {exc}")
+                    source.error = ("Processing was cancelled. Run processing again." if isinstance(exc, JobCancelled)
+                                    else "Processing stopped because the job failed. Run processing again.")
+                JobTracker(db, job).fail(_failure_message(exc))
         finally:
             shutil.rmtree(get_settings().tmp_dir / f"docling-{job_id}", ignore_errors=True)
 
@@ -363,6 +367,8 @@ def _convert(
     tracker.progress(start, f"Docling: converting {len(files)} file(s)")
     try:
         return adapter.convert_batch(jobs, docling_options, on_progress)
+    except JobCancelled:
+        raise  # not a Docling problem: stop the job
     except Exception as exc:  # adapter unavailable / misconfigured
         message = getattr(exc, "message", str(exc))
         return {s.id: DoclingFileResult(s.id, ok=False, error=message) for s in files}
@@ -382,11 +388,19 @@ def _verify_integrity(storage: StorageBackend, source: SourceFile) -> str | None
     return None
 
 
+def _failure_message(exc: Exception) -> str:
+    if isinstance(exc, JobCancelled):
+        return "Cancelled. Files finished before the cancel keep their results."
+    if isinstance(exc, CorpusForgeError):
+        return exc.message
+    return f"Unexpected error: {type(exc).__name__}: {exc}"
+
+
 def recover_interrupted_jobs() -> None:
     """On startup, jobs that were running when the server stopped can't resume."""
     with session_scope() as db:
         for job in db.scalars(select(Job).where(Job.status.in_(ACTIVE_JOB_STATUSES))):
-            JobTracker(db, job).fail("Interrupted by a server restart. Run processing again.")
+            JobTracker(db, job).fail("Interrupted by a server restart. Start it again.")
         for source in db.scalars(select(SourceFile).where(SourceFile.status == FileStatus.PROCESSING)):
             source.status = FileStatus.FAILED
             source.error = "Processing was interrupted by a server restart. Run processing again."

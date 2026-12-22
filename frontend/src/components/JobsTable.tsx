@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom'
 import type { Job } from '../types'
 import { formatDate, formatDuration } from '../utils/format'
-import { StatusBadge } from './StatusBadge'
+import { StatusBadge, jobStatus } from './StatusBadge'
 
 const JOB_TYPES: Record<string, string> = { process: 'Extraction', curate: 'Curation', dataset: 'Dataset build', synthetic: 'Synthetic generation' }
 
@@ -35,7 +35,7 @@ export function JobsTable({ jobs, showProject = true }: { jobs: Job[]; showProje
               )}
               <td className="whitespace-nowrap px-5 py-2.5 text-slate-700">{JOB_TYPES[job.job_type] ?? job.job_type}</td>
               <td className="px-5 py-2.5">
-                <StatusBadge status={job.status} />
+                <StatusBadge status={jobStatus(job)} />
               </td>
               <td className="max-w-md truncate px-5 py-2.5 text-slate-600" title={job.error ?? job.message ?? ''}>
                 {job.error ?? job.message ?? '—'}

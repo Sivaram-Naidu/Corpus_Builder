@@ -1,4 +1,5 @@
 import type {
+  ProjectQuality,
   ScaleAdvice,
   TrainingKitRequest,
   TrainingPlan,
@@ -156,7 +157,10 @@ export const api = {
   getDataset: (id: string) => request<DatasetDetail>(`/datasets/${id}`),
   deleteDataset: (id: string) => request<void>(`/datasets/${id}`, { method: 'DELETE' }),
   datasetDownloadUrl: (id: string) => `${BASE}/datasets/${id}/download`,
+  cancelJob: (jobId: string) => request<Job>(`/jobs/${jobId}/cancel`, { method: 'POST' }),
   projectScale: (projectId: string) => request<ScaleAdvice>(`/projects/${projectId}/scale`),
+  projectQuality: (projectId: string) => request<ProjectQuality>(`/projects/${projectId}/quality`),
+  reportUrl: (projectId: string, format: 'md' | 'json') => `${BASE}/projects/${projectId}/report?format=${format}`,
   trainingPresets: () => request<TrainingPresets>('/training/presets'),
   trainingPlan: (datasetId: string, body: TrainingKitRequest) =>
     request<TrainingPlan>(`/datasets/${datasetId}/training-plan`, { method: 'POST', body: JSON.stringify(body) }),

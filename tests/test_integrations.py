@@ -62,7 +62,7 @@ def test_missing_docling_reports_status_and_fallback() -> None:
 def test_registry_lists_planned_frameworks_without_claiming_integration() -> None:
     statuses = {s.name: s for s in all_framework_statuses(refresh=True)}
     assert {"docling", "native_parsers", "ibm_dpk", "hf_datasets", "synthetic_data_kit",
-            "datatrove", "unsloth"} <= set(statuses)
+            "datatrove", "training_kits"} <= set(statuses)
     assert statuses["native_parsers"].available and statuses["native_parsers"].integrated
     # Phase 2: DPK is integrated; in the test env it is not installed and says so.
     dpk = statuses["ibm_dpk"]
@@ -73,9 +73,11 @@ def test_registry_lists_planned_frameworks_without_claiming_integration() -> Non
     # Phase 4: the Synthetic Data Kit is integrated; in the test env it is not installed and says so.
     sdk = statuses["synthetic_data_kit"]
     assert sdk.integrated and not sdk.available and sdk.mode == "not-installed" and sdk.install_hint
-    for name in ("datatrove", "unsloth"):
-        assert statuses[name].integrated is False
-        assert statuses[name].phase
+    # Phase 6 was deferred: DataTrove stays planned, and says so.
+    assert statuses["datatrove"].integrated is False and statuses["datatrove"].phase
+    # Phase 7: kits are generated here; the trainers install where the kit runs.
+    kits = statuses["training_kits"]
+    assert kits.integrated and kits.available and kits.mode == "generated-kit" and "MLX LM" in (kits.version or "")
 
 
 def test_integrations_endpoint(client: Any) -> None:

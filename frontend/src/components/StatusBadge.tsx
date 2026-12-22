@@ -10,11 +10,17 @@ const STYLES: Record<string, { label: string; className: string }> = {
   completed: { label: 'Completed', className: 'bg-emerald-50 text-emerald-700' },
   completed_with_errors: { label: 'Completed with errors', className: 'bg-amber-50 text-amber-700' },
   failed: { label: 'Failed', className: 'bg-red-50 text-red-700' },
+  cancelled: { label: 'Cancelled', className: 'bg-slate-100 text-slate-700' },
   skipped: { label: 'Skipped', className: 'bg-slate-100 text-slate-500' },
   kept: { label: 'Kept', className: 'bg-emerald-50 text-emerald-700' },
   duplicate: { label: 'Duplicate', className: 'bg-amber-50 text-amber-700' },
   rejected: { label: 'Rejected', className: 'bg-red-50 text-red-700' },
   uncurated: { label: 'Not curated', className: 'bg-slate-100 text-slate-500' },
+}
+
+/** A failed job that someone cancelled shows as cancelled, not as an error. */
+export function jobStatus(job: { status: string; cancel_requested?: boolean }): string {
+  return job.status === 'failed' && job.cancel_requested ? 'cancelled' : job.status
 }
 
 export function StatusBadge({ status }: { status: string }) {

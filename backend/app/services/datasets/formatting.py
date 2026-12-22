@@ -12,6 +12,7 @@ fine-tuning APIs reject unknown keys."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -301,13 +302,18 @@ def _eval_row(row_id: str, prompt: str, expected: str) -> dict[str, Any]:
 
 def _preference_to_format(
     prompt: list[dict[str, str]], chosen: str, rejected: str, request: DatasetRequest,
+    prompt_text: str | None = None,
 ) -> dict[str, Any]:
-    """TRL preference row with an explicit prompt (the form TRL recommends)."""
+    """TRL preference row with an explicit prompt (the form TRL recommends).
+    `prompt_text`, when given, is the standard format's prompt verbatim (a
+    Human/Assistant transcript keeps its own markers)."""
     if request.format == "dpo_conversational":
         if request.system_prompt and prompt[0]["role"] != "system":
             prompt = [{"role": "system", "content": request.system_prompt}, *prompt]
         return {"prompt": prompt, "chosen": [{"role": "assistant", "content": chosen}],
                 "rejected": [{"role": "assistant", "content": rejected}]}
+    if prompt_text is not None:
+        return {"prompt": prompt_text, "chosen": chosen, "rejected": rejected}
     turns = [m for m in prompt if m["role"] != "system"]
     return {"prompt": _render_turns(turns), "chosen": chosen, "rejected": rejected}
 
@@ -330,6 +336,28 @@ def _as_messages(value: Any) -> list[dict[str, str]] | None:
 
 
 _HH_MARKER = "Assistant:"
+_HH_TURN = re.compile(r"(?:^|\n\n)[ \t]*(Human|Assistant):")
+
+
+def _hh_turns(text: str) -> list[tuple[str, str, int]] | None:
+    """Split a "\n\nHuman: ... \n\nAssistant: ..." transcript into (role, content,
+    offset where the content starts) turns, or None if it is not one."""
+    marks = list(_HH_TURN.finditer(text))
+    if len(marks) < 2 or text[:marks[0].start()].strip():
+        return None
+    turns = []
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        turns.append(("user" if m.group(1) == "Human" else "assistant", text[m.end():end].strip(), m.end()))
+    return turns
+
+
+def _split_shared(a: list[Any], b: list[Any]) -> int:
+    """How many leading items two conversations share (never all of either)."""
+    shared = 0
+    while shared < min(len(a), len(b)) - 1 and a[shared] == b[shared]:
+        shared += 1
+    return shared
 
 
 def _preference_document(
@@ -350,17 +378,20 @@ def _preference_document(
     chosen_raw, rejected_raw = record[chosen_key], record[rejected_key]
 
     prompt: list[dict[str, str]] | None
+    prompt_text: str | None = None  # dpo_standard prompt kept verbatim (transcripts)
     chosen_msgs, rejected_msgs = _as_messages(chosen_raw), _as_messages(rejected_raw)
     if chosen_msgs is not None and rejected_msgs is not None:
-        if raw_prompt is not None:
+        # The shared beginning of both conversations is the prompt. Datasets with an explicit
+        # prompt field often repeat it there too (UltraFeedback), so strip it either way.
+        shared = _split_shared(chosen_msgs, rejected_msgs)
+        prefix = chosen_msgs[:shared]
+        chosen_msgs, rejected_msgs = chosen_msgs[shared:], rejected_msgs[shared:]
+        if prefix:
+            prompt = prefix
+        elif raw_prompt is not None:
             prompt = _as_messages(raw_prompt) or [{"role": "user", "content": _clean_field(raw_prompt)}]
-        else:  # implicit prompt: the shared beginning of both conversations
-            shared = 0
-            while (shared < min(len(chosen_msgs), len(rejected_msgs)) - 1
-                   and chosen_msgs[shared] == rejected_msgs[shared]):
-                shared += 1
-            prompt = chosen_msgs[:shared] or None
-            chosen_msgs, rejected_msgs = chosen_msgs[shared:], rejected_msgs[shared:]
+        else:
+            prompt = None
         tail_ok = all(m["role"] == "assistant" for m in chosen_msgs + rejected_msgs)
         chosen = "\n\n".join(m["content"] for m in chosen_msgs) if tail_ok else ""
         rejected = "\n\n".join(m["content"] for m in rejected_msgs) if tail_ok else ""
@@ -371,7 +402,15 @@ def _preference_document(
         chosen, rejected = _clean_field(chosen_raw), _clean_field(rejected_raw)
         if raw_prompt is not None:
             prompt = _as_messages(raw_prompt) or [{"role": "user", "content": _clean_field(raw_prompt)}]
-        else:  # "\n\nHuman: ... \n\nAssistant: ..." transcripts: cut after the last shared marker
+        elif (ct := _hh_turns(chosen)) and (rt := _hh_turns(rejected)) and (
+                shared := _split_shared([t[:2] for t in ct], [t[:2] for t in rt])) and all(
+                t[0] == "assistant" for t in ct[shared:] + rt[shared:]):
+            # Human/Assistant transcript: shared turns are the prompt, the differing last turn the answers.
+            prompt = [{"role": role, "content": content} for role, content, _ in ct[:shared]]
+            prompt_text = chosen[:ct[shared][2]].strip()
+            chosen = "\n\n".join(t[1] for t in ct[shared:])
+            rejected = "\n\n".join(t[1] for t in rt[shared:])
+        else:  # other transcripts: cut after the last shared "Assistant:" marker
             common = 0
             while common < min(len(chosen), len(rejected)) and chosen[common] == rejected[common]:
                 common += 1
@@ -397,4 +436,4 @@ def _preference_document(
         return
     label = f"{prompt_key or 'shared prompt'} → {chosen_key} / {rejected_key}"
     result.detected_fields[label] = result.detected_fields.get(label, 0) + 1
-    result.rows.append(Row(_preference_to_format(prompt, chosen, rejected, request), document_id, source_file))
+    result.rows.append(Row(_preference_to_format(prompt, chosen, rejected, request, prompt_text), document_id, source_file))

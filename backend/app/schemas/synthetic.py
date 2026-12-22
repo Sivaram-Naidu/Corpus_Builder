@@ -67,6 +67,7 @@ class SyntheticSummary(BaseModel):
     average_rating: float | None
     unrated: int
     documents: int
+    corrected_approved: int = 0  # approved pairs a reviewer corrected: usable for preference data
     last_job_id: str | None = None
     last_generated_at: datetime | None = None
 

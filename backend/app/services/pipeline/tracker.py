@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.core.enums import JobStatus, StageStatus
+from app.core.exceptions import JobCancelled
 from app.models import Job
 from app.utils.ids import utcnow
 
@@ -45,11 +46,19 @@ class JobTracker:
                 stage.update(changes)
         self.job.stages = stages  # reassign so SQLAlchemy sees the JSON change
 
+    def check_cancelled(self) -> None:
+        """Stop here if someone asked to cancel this job (POST /jobs/{id}/cancel).
+        Called at every checkpoint, so a job stops within one step of the request."""
+        self.db.refresh(self.job, attribute_names=["cancel_requested"])
+        if self.job.cancel_requested:
+            raise JobCancelled("Cancelled.")
+
     def start(self) -> None:
         self.job.status = JobStatus.RUNNING
         self.job.started_at = utcnow()
         self.job.error = None
         self.db.commit()
+        self.check_cancelled()
 
     def start_stage(self, name: str, message: str | None = None) -> None:
         self._update_stage(
@@ -58,6 +67,7 @@ class JobTracker:
         self.job.current_stage = name
         self.job.message = message
         self.db.commit()
+        self.check_cancelled()
 
     def finish_stage(
         self,
@@ -80,6 +90,7 @@ class JobTracker:
         if message is not None:
             self.job.message = message
         self.db.commit()
+        self.check_cancelled()
 
     def complete(self, status: JobStatus, message: str, result: dict[str, Any]) -> None:
         self.job.status = status

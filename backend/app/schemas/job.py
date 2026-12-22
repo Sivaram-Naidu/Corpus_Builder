@@ -33,6 +33,7 @@ class JobOut(BaseModel):
     stages: list[JobStage]
     result: dict[str, Any]
     app_version: str
+    cancel_requested: bool = False
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None

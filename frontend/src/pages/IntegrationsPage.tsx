@@ -9,6 +9,7 @@ const MODE_LABEL: Record<FrameworkStatus['mode'], string> = {
   'in-process': 'In-process',
   'isolated-env': 'Isolated environment',
   'not-installed': 'Not installed',
+  'generated-kit': 'Generates kits (trainer runs elsewhere)',
 }
 
 function StatusPill({ fw }: { fw: FrameworkStatus }) {

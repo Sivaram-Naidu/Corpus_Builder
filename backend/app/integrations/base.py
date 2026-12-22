@@ -15,7 +15,7 @@ from typing import Any, ClassVar, Literal
 
 from app.core.exceptions import CorpusForgeError
 
-ExecutionMode = Literal["in-process", "isolated-env", "not-installed"]
+ExecutionMode = Literal["in-process", "isolated-env", "not-installed", "generated-kit"]
 
 
 class IntegrationError(CorpusForgeError):
